@@ -1,0 +1,13 @@
+
+=== PRICE UP OR DOWN, 7-day horizon | test 2020-01-01 .. end | share of 'up' = 49.6%
+  always say UP                                   49.6%   [46.1 - 53.2]  n=29486
+  app's fallback (recent trend continues)         49.3%   [47.1 - 51.6]  n=29486
+  app's Fear&Greed signal (greed = bullish)       51.3%   [48.3 - 54.5]  n=28574
+    ... only when extreme (<=25 or >=75)          51.7%   [46.7 - 56.4]  n=10219
+  NEW logistic regression                         51.4%   [49.2 - 53.8]  n=29486
+  NEW gradient boosting                           51.8%   [49.8 - 53.8]  n=29486
+  NEW average of both                             51.4%   [49.3 - 53.6]  n=29486
+    ... most confident ~50% of days               53.0%   [49.5 - 56.4]  n=12418
+    ... most confident ~20%                       54.0%   [48.8 - 59.5]  n=4213
+    ... most confident ~10%                       54.5%   [46.6 - 63.2]  n=1891
+  AUC 0.522 (0.5 = coin flip) | Brier skill vs base rate -1.08%

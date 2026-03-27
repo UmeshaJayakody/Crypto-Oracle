@@ -1,0 +1,1 @@
+  14d | volatility forecast R2 0.44 | 80% cone actually held: NEW 79.6% (worst/best year 77-84%)  fixed-history 86.9% (77-95%)  last-90d 70.1% | error vs fixed -2.3%, vs last-90d -11.2%

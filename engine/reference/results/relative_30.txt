@@ -1,0 +1,9 @@
+
+=== BEATS THE COIN MEDIAN (relative), 30-day horizon | test 2020-01-01 .. end | share of 'up' = 50.0%
+  NEW logistic regression                         53.6%   [51.7 - 55.4]  n=28892
+  NEW gradient boosting                           54.4%   [53.1 - 55.7]  n=28892
+  NEW average of both                             54.5%   [53.0 - 56.0]  n=28892
+    ... most confident ~50% of days               56.5%   [54.0 - 59.1]  n=12314
+    ... most confident ~20%                       58.1%   [53.1 - 63.1]  n=4395
+    ... most confident ~10%                       61.0%   [54.4 - 68.1]  n=2198
+  AUC 0.554 (0.5 = coin flip) | Brier skill vs base rate +0.91%
