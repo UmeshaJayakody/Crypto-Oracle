@@ -1,304 +1,245 @@
 "use client";
 
-import { useEffect, useRef } from "react";
-import { PredictionPoint, OracleSignals } from "@/lib/api";
-import { formatCurrency } from "@/lib/formatters";
-
-interface OHLCVPoint {
-  timestamp: string;
-  open:  number;
-  high:  number;
-  low:   number;
-  close: number;
-}
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  CandlestickSeries,
+  ColorType,
+  CrosshairMode,
+  LineSeries,
+  PriceScaleMode,
+  createChart,
+  type IChartApi,
+  type ISeriesApi,
+  type Time,
+} from "lightweight-charts";
+import { BandSeries, PastRangeSeries, type BandPoint, type PastPoint } from "./forecast-series";
+import { CHART_COLORS as C } from "@/lib/constants";
+import type { CoinForecast, History, PastForecast } from "@/lib/engine-types";
+import { formatAxis, formatDay, formatPct, formatPrice } from "@/lib/formatters";
 
 interface Props {
-  coinId:         string;
-  ohlcv:          OHLCVPoint[];
-  predictions?:   PredictionPoint[];
-  signals?:       OracleSignals;
-  currency:       string;
-  currencySymbol: string;
+  history: History;
+  forecast?: CoinForecast;
+  /** Future days to draw. */
+  days: number;
+  examples: boolean;
+  past?: PastForecast[];
+  log: boolean;
 }
 
-function getDirectionStyle(signal?: number) {
-  if (signal === undefined || (signal >= -0.2 && signal <= 0.2))
-    return {
-      lineColor: "#f59e0b",
-      arrow:     "→",
-      label:     "NEUTRAL",
-      labelColor: "#f59e0b",
-      bg:        "rgba(245,158,11,0.08)",
-      border:    "rgba(245,158,11,0.28)",
-    };
-  if (signal > 0.2)
-    return {
-      lineColor: "#10b981",
-      arrow:     "▲",
-      label:     signal > 0.6 ? "STRONG BULL" : "BULLISH",
-      labelColor: "#10b981",
-      bg:        "rgba(16,185,129,0.08)",
-      border:    "rgba(16,185,129,0.32)",
-    };
-  return {
-    lineColor: "#f43f5e",
-    arrow:     "▼",
-    label:     signal < -0.6 ? "STRONG BEAR" : "BEARISH",
-    labelColor: "#f43f5e",
-    bg:        "rgba(244,63,94,0.08)",
-    border:    "rgba(244,63,94,0.32)",
-  };
+interface Parts {
+  chart: IChartApi;
+  candles: ISeriesApi<"Candlestick">;
+  wide: ISeriesApi<"Custom">;
+  narrow: ISeriesApi<"Custom">;
+  past: ISeriesApi<"Custom">;
+  middle: ISeriesApi<"Line">;
+  examples: ISeriesApi<"Line">[];
 }
 
-export function CandlestickChart({ coinId, ohlcv, predictions, signals, currency, currencySymbol }: Props) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const chartRef     = useRef<unknown>(null);
-  const candleRef    = useRef<unknown>(null);
-  const predMedRef   = useRef<unknown>(null);
-  const predBandRef  = useRef<unknown>(null);
+/** Chart times come back as "2026-12-15" or as separate numbers. */
+function dayOf(time: Time): string {
+  if (typeof time === "string") return time;
+  if (typeof time === "number") return new Date(time * 1000).toISOString().slice(0, 10);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${time.year}-${two(time.month)}-${two(time.day)}`;
+}
 
+export function CandlestickChart({ history, forecast, days, examples, past, log }: Props) {
+  const box = useRef<HTMLDivElement>(null);
+  const parts = useRef<Parts | null>(null);
+  const [hover, setHover] = useState<string | null>(null);
+  const currency = history.currency;
+
+  // Build the chart once.
   useEffect(() => {
-    if (!containerRef.current || typeof window === "undefined") return;
-
-    const loadChart = async () => {
-      const { createChart, ColorType, LineStyle, CandlestickSeries, LineSeries } = await import("lightweight-charts");
-
-      const chart = createChart(containerRef.current!, {
-        width:  containerRef.current!.clientWidth,
-        height: containerRef.current!.clientHeight,
-        layout: {
-          background:  { type: ColorType.Solid, color: "#0a0a0f" },
-          textColor:   "#6b7280",
-        },
-        grid: {
-          vertLines:   { color: "#1e1e2e" },
-          horzLines:   { color: "#1e1e2e" },
-        },
-        crosshair: {
-          mode: 1,
-        },
-        rightPriceScale: {
-          borderColor: "#1e1e2e",
-          textColor:   "#6b7280",
-        },
-        timeScale: {
-          borderColor:     "#1e1e2e",
-          timeVisible:     true,
-          secondsVisible:  false,
-          tickMarkFormatter: (time: number) => {
-            const d = new Date(time * 1000);
-            return d.toLocaleDateString("en-LK", {
-              timeZone: "Asia/Colombo",
-              day:   "2-digit",
-              month: "short",
-            });
-          },
-        },
-      });
-
-      // Candlestick series
-      const candleSeries = chart.addSeries(CandlestickSeries, {
-        upColor:          "#10b981",
-        downColor:        "#f43f5e",
-        borderUpColor:    "#10b981",
-        borderDownColor:  "#f43f5e",
-        wickUpColor:      "#10b981",
-        wickDownColor:    "#f43f5e",
-      });
-
-      if (ohlcv.length > 0) {
-        const candleData = ohlcv.map((p) => ({
-          time:  Math.floor(new Date(p.timestamp).getTime() / 1000) as import("lightweight-charts").Time,
-          open:  p.open,
-          high:  p.high,
-          low:   p.low,
-          close: p.close,
-        })).sort((a, b) => (a.time as number) - (b.time as number));
-        candleSeries.setData(candleData);
-      }
-
-      // Prediction median line — color set on first render; updated dynamically via useEffect
-      const predMedianSeries = chart.addSeries(LineSeries, {
-        color:     "#f59e0b",
-        lineWidth: 2,
-        lineStyle: LineStyle.Dashed,
-        title:     "Oracle Median",
-      });
-
-      // Prediction band (area series for uncertainty)
-      const predUpperSeries = chart.addSeries(LineSeries, {
-        color:     "rgba(245,158,11,0.2)",
-        lineWidth: 1,
-        title:     "Pred High",
-      });
-
-      const predLowerSeries = chart.addSeries(LineSeries, {
-        color:     "rgba(245,158,11,0.2)",
-        lineWidth: 1,
-        title:     "Pred Low",
-      });
-
-      if (predictions && predictions.length > 0) {
-        const medData = predictions.map((p) => ({
-          time:  Math.floor(new Date(p.timestamp).getTime() / 1000) as import("lightweight-charts").Time,
-          value: p.sentiment_adjusted_median,
-        })).sort((a, b) => (a.time as number) - (b.time as number));
-
-        const highData = predictions.map((p) => ({
-          time:  Math.floor(new Date(p.timestamp).getTime() / 1000) as import("lightweight-charts").Time,
-          value: p.upper,
-        })).sort((a, b) => (a.time as number) - (b.time as number));
-
-        const lowData = predictions.map((p) => ({
-          time:  Math.floor(new Date(p.timestamp).getTime() / 1000) as import("lightweight-charts").Time,
-          value: p.lower,
-        })).sort((a, b) => (a.time as number) - (b.time as number));
-
-        predMedianSeries.setData(medData);
-        predUpperSeries.setData(highData);
-        predLowerSeries.setData(lowData);
-      }
-
-      chart.timeScale().fitContent();
-
-      chartRef.current    = chart;
-      candleRef.current   = candleSeries;
-      predMedRef.current  = predMedianSeries;
-      predBandRef.current = { upper: predUpperSeries, lower: predLowerSeries };
-
-      // Resize observer
-      const ro = new ResizeObserver(() => {
-        if (containerRef.current) {
-          chart.resize(containerRef.current.clientWidth, containerRef.current.clientHeight);
-        }
-      });
-      containerRef.current && ro.observe(containerRef.current);
-
-      return () => {
-        ro.disconnect();
-        chart.remove();
-      };
+    const chart = createChart(box.current!, {
+      autoSize: true,
+      layout: {
+        background: { type: ColorType.Solid, color: "transparent" },
+        textColor: C.text,
+        fontFamily: getComputedStyle(document.body).fontFamily,
+      },
+      grid: { vertLines: { visible: false }, horzLines: { color: C.grid } },
+      crosshair: { mode: CrosshairMode.Magnet },
+      rightPriceScale: { borderColor: C.border, scaleMargins: { top: 0.12, bottom: 0.06 } },
+      timeScale: { borderColor: C.border, rightOffset: 1 },
+    });
+    // Drawn from back to front.
+    const quiet = { priceLineVisible: false, lastValueVisible: false } as const;
+    const wide = chart.addCustomSeries(new BandSeries(), {
+      ...quiet, fill: "rgba(91,141,239,0.16)", faintFill: "rgba(91,141,239,0.09)",
+    });
+    const narrow = chart.addCustomSeries(new BandSeries(), {
+      ...quiet, fill: "rgba(91,141,239,0.26)", faintFill: "rgba(91,141,239,0.14)",
+    });
+    const pastSeries = chart.addCustomSeries(new PastRangeSeries(), {
+      ...quiet, heldColor: "rgba(91,141,239,0.75)", missedColor: C.missed,
+    });
+    const line = (color: string, lineWidth: 1 | 2) =>
+      chart.addSeries(LineSeries, { ...quiet, color, lineWidth, crosshairMarkerVisible: false });
+    const exampleLines = [line(C.example, 1), line(C.example, 1), line(C.example, 1)];
+    const candles = chart.addSeries(CandlestickSeries, {
+      // Up days are hollow and down days are filled, so colour is not the only difference.
+      upColor: "#0a0a14",
+      downColor: C.down,
+      borderUpColor: C.up,
+      borderDownColor: C.down,
+      wickUpColor: C.up,
+      wickDownColor: C.down,
+      priceLineVisible: false,
+    });
+    const middle = line(C.forecast, 2);
+    chart.subscribeCrosshairMove((e) => setHover(e.time === undefined ? null : dayOf(e.time)));
+    parts.current = { chart, candles, wide, narrow, past: pastSeries, middle, examples: exampleLines };
+    return () => {
+      parts.current = null;
+      chart.remove();
     };
-
-    const cleanup = loadChart();
-    return () => { cleanup.then((fn) => fn && fn()); };
   }, []);
 
-  // Re-color prediction line when signals change
   useEffect(() => {
-    if (!predMedRef.current || !signals) return;
-    const { lineColor } = getDirectionStyle(signals.combined_signal);
-    (predMedRef.current as { applyOptions: (o: unknown) => void }).applyOptions({ color: lineColor });
-    const bands = predBandRef.current as { upper: { applyOptions: (o: unknown) => void }; lower: { applyOptions: (o: unknown) => void } } | null;
-    if (bands) {
-      const bandColor = lineColor.replace(")", ", 0.15)").replace("rgb(", "rgba(") || `${lineColor}26`;
-      bands.upper.applyOptions({ color: `${lineColor}30` });
-      bands.lower.applyOptions({ color: `${lineColor}30` });
+    const p = parts.current;
+    if (!p) return;
+    const last = history.candles.at(-1)?.close ?? 1;
+    const priceFormat = {
+      type: "custom",
+      minMove: 10 ** (Math.floor(Math.log10(last)) - 4),
+      formatter: (v: number) => formatPrice(v, currency),
+      tickmarksFormatter: (ticks: number[]) => formatAxis(ticks, currency),
+    } as const;
+    for (const series of [p.candles, p.wide, p.narrow, p.past, p.middle, ...p.examples]) {
+      series.applyOptions({ priceFormat });
     }
-  }, [signals]);
-
-  // Update data when ohlcv/predictions change
-  useEffect(() => {
-    if (!candleRef.current || !ohlcv.length) return;
-    const series = candleRef.current as { setData: (d: unknown[]) => void };
-    const data = ohlcv.map((p) => ({
-      time:  Math.floor(new Date(p.timestamp).getTime() / 1000),
-      open:  p.open, high: p.high, low: p.low, close: p.close,
-    })).sort((a, b) => a.time - b.time);
-    series.setData(data);
-  }, [ohlcv]);
+    p.candles.setData(history.candles.map((c) => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close })));
+    p.chart.timeScale().fitContent();
+  }, [history, currency]);
 
   useEffect(() => {
-    if (!predMedRef.current || !predictions?.length) return;
-    const med   = predMedRef.current  as { setData: (d: unknown[]) => void };
-    const bands = predBandRef.current as { upper: { setData: (d: unknown[]) => void }; lower: { setData: (d: unknown[]) => void } };
+    const p = parts.current;
+    if (!p) return;
+    const shown = forecast?.range.slice(0, days) ?? [];
+    // The cone starts at the last closing price, where there is nothing left to guess.
+    const start = forecast && { time: forecast.as_of, low: forecast.price, high: forecast.price, faint: false };
+    const band = (low: "low80" | "low50", high: "high80" | "high50"): BandPoint[] =>
+      start ? [start, ...shown.map((r) => ({ time: r.date, low: r[low], high: r[high], faint: !r.reliable }))] : [];
+    p.wide.setData(band("low80", "high80"));
+    p.narrow.setData(band("low50", "high50"));
+    p.middle.setData(
+      forecast ? [{ time: forecast.as_of, value: forecast.price }, ...shown.map((r) => ({ time: r.date, value: r.middle }))] : [],
+    );
+    p.examples.forEach((series, i) => {
+      const path = examples ? forecast?.examples[i] : undefined;
+      series.setData(
+        forecast && path
+          ? [{ time: forecast.as_of, value: forecast.price }, ...shown.map((r, d) => ({ time: r.date, value: path[d] }))]
+          : [],
+      );
+    });
+    p.chart.timeScale().fitContent();
+  }, [forecast, days, examples]);
 
-    const toSeries = (fn: (p: PredictionPoint) => number) =>
-      predictions!.map((p) => ({
-        time:  Math.floor(new Date(p.timestamp).getTime() / 1000),
-        value: fn(p),
-      })).sort((a, b) => a.time - b.time);
+  useEffect(() => {
+    const points: PastPoint[] = (past ?? [])
+      .map((f) => ({ time: f.target, low: f.low80, high: f.high80, held: f.held }))
+      .sort((a, b) => (a.time < b.time ? -1 : 1));
+    parts.current?.past.setData(points);
+  }, [past]);
 
-    med.setData(toSeries((p) => p.sentiment_adjusted_median));
-    bands.upper.setData(toSeries((p) => p.upper));
-    bands.lower.setData(toSeries((p) => p.lower));
-  }, [predictions]);
+  useEffect(() => {
+    parts.current?.chart
+      .priceScale("right")
+      .applyOptions({ mode: log ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal });
+  }, [log]);
 
-  const hasPrediction = predictions && predictions.length > 0;
-  const dirStyle = getDirectionStyle(signals?.combined_signal);
-  const lastPred = hasPrediction ? predictions![predictions!.length - 1] : null;
-  const firstPred = hasPrediction ? predictions![0] : null;
+  const readout = useMemo(() => {
+    const money = (v: number) => formatPrice(v, currency);
+    const at = hover ?? history.candles.at(-1)?.time;
+    const i = history.candles.findIndex((c) => c.time === at);
+    const candle = history.candles[i];
+    const ahead = hover ? forecast?.range.slice(0, days).find((r) => r.date === hover) : undefined;
+    return {
+      day: at,
+      candle: candle && {
+        text: `open ${money(candle.open)}, high ${money(candle.high)}, low ${money(candle.low)}, close ${money(candle.close)}`,
+        change: i > 0 ? (candle.close / history.candles[i - 1].close - 1) * 100 : null,
+        live: history.live && i === history.candles.length - 1,
+      },
+      ahead: ahead && {
+        day: ahead.day,
+        wide: `${money(ahead.low80)} to ${money(ahead.high80)}`,
+        narrow: `${money(ahead.low50)} to ${money(ahead.high50)}`,
+        middle: money(ahead.middle),
+      },
+    };
+  }, [hover, history, forecast, days, currency]);
 
   return (
-    <div className="relative w-full h-full min-h-64 bg-oracle-bg rounded-lg border border-oracle-border overflow-hidden">
-      <div ref={containerRef} className="w-full h-full" />
-
-      {ohlcv.length === 0 && (
-        <div className="absolute inset-0 flex items-center justify-center text-oracle-muted text-sm">
-          Loading chart data...
-        </div>
-      )}
-
-      {/* Legend row */}
-      <div className="absolute top-2 right-2 flex items-center gap-3 text-[10px] font-mono bg-black/50 backdrop-blur-sm px-2.5 py-1 rounded-lg border border-white/[0.07]">
-        <span className="flex items-center gap-1.5 text-white/40">
-          <span className="inline-block w-4 h-0.5 bg-emerald-500" />
-          Historical
-        </span>
-        {hasPrediction && (
-          <span className="flex items-center gap-1.5" style={{ color: dirStyle.labelColor + "aa" }}>
-            <span className="inline-block w-4 h-0.5" style={{ background: dirStyle.lineColor, opacity: 0.8 }} />
-            Forecast
+    <div className="relative">
+      <div className="min-h-11 px-1 pb-1 font-mono text-xs leading-relaxed text-oracle-soft tabular-nums">
+        {readout.day && (
+          <span className="mr-3 text-oracle-text">
+            {formatDay(readout.day)}
+            {readout.ahead && ` (day ${readout.ahead.day} of the forecast)`}
+            {!readout.ahead && readout.candle?.live && " (today, still moving)"}
+          </span>
+        )}
+        {readout.candle && (
+          <span className="mr-3">
+            {readout.candle.text}
+            {readout.candle.change !== null && `, ${formatPct(readout.candle.change)}`}
+          </span>
+        )}
+        {readout.ahead && (
+          <span>
+            middle {readout.ahead.middle}, 50% range {readout.ahead.narrow}, 80% range {readout.ahead.wide}
           </span>
         )}
       </div>
-
-      {/* Direction badge — appears after prediction is loaded */}
-      {hasPrediction && signals && (
-        <div
-          className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-2.5 px-4 py-2 rounded-xl border backdrop-blur-md font-mono text-xs"
-          style={{ background: dirStyle.bg, borderColor: dirStyle.border }}
-        >
-          {/* Arrow icon */}
-          <span className="text-base leading-none" style={{ color: dirStyle.labelColor }}>
-            {dirStyle.arrow}
-          </span>
-
-          {/* Direction label */}
-          <span className="font-semibold tracking-wide" style={{ color: dirStyle.labelColor }}>
-            {dirStyle.label}
-          </span>
-
-          <span className="text-white/20">|</span>
-
-          {/* Median target */}
-          <span className="text-white/50">
-            Median{" "}
-            <span className="text-white/80">
-              {formatCurrency(lastPred!.sentiment_adjusted_median, currencySymbol, currency.toUpperCase())}
-            </span>
-          </span>
-
-          <span className="text-white/20">|</span>
-
-          {/* High / Low targets */}
-          <span className="text-white/40">
-            <span className="text-emerald-400/80">{formatCurrency(lastPred!.upper, currencySymbol, currency.toUpperCase())}</span>
-            {" / "}
-            <span className="text-rose-400/70">{formatCurrency(lastPred!.lower, currencySymbol, currency.toUpperCase())}</span>
-          </span>
-
-          {/* Change % */}
-          {signals.direction !== "neutral" && (
-            <>
-              <span className="text-white/20">|</span>
-              <span className="text-[10px]" style={{ color: dirStyle.labelColor }}>
-                signal {signals.combined_signal > 0 ? "+" : ""}{(signals.combined_signal * 100).toFixed(1)}%
-              </span>
-            </>
-          )}
-        </div>
-      )}
+      <div
+        ref={box}
+        role="img"
+        aria-label="Daily price chart with the forecast range. The same forecast is in the day by day table below."
+        className="h-[420px] w-full"
+      />
     </div>
+  );
+}
+
+/** Names every mark on the chart. */
+export function ChartLegend({ examples, past, hasForecast }: { examples: boolean; past: boolean; hasForecast: boolean }) {
+  return (
+    <ul className="flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-oracle-soft">
+      <li className="flex items-center gap-1.5">
+        <span className="h-3 w-1.5 border border-oracle-up" /> Up day
+      </li>
+      <li className="flex items-center gap-1.5">
+        <span className="h-3 w-1.5 bg-oracle-down" /> Down day
+      </li>
+      {hasForecast && (
+        <>
+          <li className="flex items-center gap-1.5">
+            <span className="h-0.5 w-4 bg-oracle-forecast" /> Middle of the forecast
+          </li>
+          <li className="flex items-center gap-1.5">
+            <span className="h-3 w-4 bg-oracle-forecast/45" /> 50% range
+          </li>
+          <li className="flex items-center gap-1.5">
+            <span className="h-3 w-4 bg-oracle-forecast/20" /> 80% range, lighter after day 14 (less certain)
+          </li>
+        </>
+      )}
+      {hasForecast && examples && (
+        <li className="flex items-center gap-1.5">
+          <span className="h-px w-4 bg-[rgb(180_188_205)]" /> Example paths: 3 of 1,000 simulated
+        </li>
+      )}
+      {past && (
+        <li className="flex items-center gap-1.5">
+          <span className="h-3 border-l-2 border-oracle-forecast" /> Earlier forecast held
+          <span className="ml-2 h-3 border-l-2 border-dashed border-oracle-amber" /> missed
+        </li>
+      )}
+    </ul>
   );
 }

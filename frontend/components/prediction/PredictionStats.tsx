@@ -1,63 +1,48 @@
-"use client";
-
-import { PredictionStats as Stats } from "@/lib/api";
-import { formatPrice, formatPct } from "@/lib/formatters";
+import { Card } from "@/components/ui/Card";
+import type { CoinForecast, TrackRecord } from "@/lib/engine-types";
+import { formatDay, formatPct, formatPrice, formatShare } from "@/lib/formatters";
+import { dayCount } from "@/lib/wording";
 
 interface Props {
-  stats:    Stats;
+  forecast: CoinForecast;
   currency: string;
-  symbol:   string;
+  days: number;
+  record?: TrackRecord;
 }
 
-export function PredictionStats({ stats, currency, symbol }: Props) {
-  const changeColor = stats.change_pct >= 0 ? "text-emerald-400" : "text-rose-400";
-  const changeArrow = stats.change_pct >= 0 ? "▲" : "▼";
+/** Where the price should be on the last day drawn, and how often such ranges held. */
+export function PredictionStats({ forecast, currency, days, record }: Props) {
+  const r = forecast.range[days - 1];
+  // The nearest tested length at or above the days drawn.
+  const tested = record?.backtest?.range.find((x) => x.horizon >= days);
+  const rows = [
+    { label: "80% range, high", value: r.high80 },
+    { label: "50% range, high", value: r.high50 },
+    { label: "Middle", value: r.middle, strong: true },
+    { label: "50% range, low", value: r.low50 },
+    { label: "80% range, low", value: r.low80 },
+  ];
 
   return (
-    <div className="glass-static rounded-2xl p-5 space-y-2.5">
-      <p className="text-[10px] font-mono text-white/30 uppercase tracking-[0.2em] mb-4">Price Forecast</p>
-
-      <StatRow label="Current"    value={formatPrice(stats.current_price, symbol)} />
-      <StatRow label="High"       value={formatPrice(stats.predicted_high, symbol)}
-        sub={formatPct(stats.change_pct_high)} subColor="text-emerald-400" />
-      <StatRow label="Median"     value={formatPrice(stats.predicted_median_final, symbol)}
-        sub={`${changeArrow} ${formatPct(stats.change_pct)}`} subColor={changeColor} bold />
-      <StatRow label="Low"        value={formatPrice(stats.predicted_low, symbol)}
-        sub={formatPct(stats.change_pct_low)} subColor="text-rose-400" />
-
-      <div className="pt-3 border-t border-white/[0.06] space-y-2">
-        <div className="flex justify-between text-[11px] font-mono">
-          <span className="text-white/30">Avg band</span>
-          <span className="text-white/55 tabular-nums">{formatPrice(stats.avg_confidence_band, symbol)}</span>
-        </div>
-        <div className="flex justify-between text-[11px] font-mono">
-          <span className="text-white/30">Direction accuracy</span>
-          <span className="text-cyan-400 font-medium">~{stats.estimated_direction_accuracy}</span>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function StatRow({
-  label, value, sub, subColor, bold, className,
-}: {
-  label:     string;
-  value:     string;
-  sub?:      string;
-  subColor?: string;
-  bold?:     boolean;
-  className?: string;
-}) {
-  return (
-    <div className="flex items-center justify-between">
-      <span className="text-white/35 text-[11px] font-mono">{label}</span>
-      <div className="text-right flex items-center gap-1.5">
-        <span className={`font-mono text-[11px] tabular-nums ${
-          bold ? "font-semibold text-white/85" : "text-white/45"
-        } ${className ?? ""}`}>{value}</span>
-        {sub && <span className={`font-mono text-[10px] ${subColor ?? ""}`}>{sub}</span>}
-      </div>
-    </div>
+    <Card title={`Price in ${dayCount(days)}`} aside={<span className="text-xs text-oracle-muted">{formatDay(r.date)}</span>}>
+      <dl className="space-y-2 text-sm">
+        {rows.map(({ label, value, strong }) => (
+          <div key={label} className="flex items-baseline gap-2 whitespace-nowrap">
+            <dt className={strong ? "text-oracle-text" : "text-oracle-soft"}>{label}</dt>
+            <dd className={`ml-auto font-mono tabular-nums ${strong ? "font-semibold" : ""}`}>{formatPrice(value, currency)}</dd>
+            <dd className="w-14 text-right font-mono text-xs text-oracle-muted tabular-nums">
+              {formatPct((value / forecast.price - 1) * 100, 1)}
+            </dd>
+          </div>
+        ))}
+      </dl>
+      {tested && (
+        <p className="mt-4 border-t border-white/[0.07] pt-3 text-xs leading-relaxed text-oracle-muted">
+          In tests the {tested.horizon}-day 80% range held{" "}
+          <span className="text-oracle-text">{formatShare(tested.held80)}</span> of the time, and{" "}
+          {formatShare(tested.worst_year, 0)} in its worst year.
+        </p>
+      )}
+    </Card>
   );
 }

@@ -1,101 +1,63 @@
-"use client";
-
-import { OracleSignals } from "@/lib/api";
 import { clsx } from "clsx";
+import { Card } from "@/components/ui/Card";
+import type { CoinForecast } from "@/lib/engine-types";
+import { formatDay, formatShare } from "@/lib/formatters";
+import { directionWords } from "@/lib/wording";
 
-interface Props {
-  signals: OracleSignals;
-}
+const AROUND = 2 * Math.PI * 42;
 
-function scoreColor(combined: number): string {
-  const s = (combined + 1) / 2 * 100; // convert -1..+1 to 0..100
-  if (s >= 70) return "#10b981";
-  if (s >= 55) return "#00d4ff";
-  if (s >= 45) return "#6b7280";
-  if (s >= 30) return "#f59e0b";
-  return "#f43f5e";
-}
-
-function scoreLabel(combined: number): string {
-  const s = (combined + 1) / 2 * 100;
-  if (s >= 70) return "STRONG BULL";
-  if (s >= 55) return "BULLISH";
-  if (s >= 45) return "NEUTRAL";
-  if (s >= 30) return "BEARISH";
-  return "STRONG BEAR";
-}
-
-export function OracleScore({ signals }: Props) {
-  const scoreNorm  = Math.round((signals.combined_signal + 1) / 2 * 100);
-  const color      = scoreColor(signals.combined_signal);
-  const label      = scoreLabel(signals.combined_signal);
-  
-  // Detect weak/conflicting signals (combined signal near zero)
-  const isWeak = Math.abs(signals.combined_signal) < 0.2;
-  const signalQuality = isWeak 
-    ? { border: "border-amber-400/25", text: "⚠ Conflicting signals", color: "text-amber-400" }
-    : Math.abs(signals.combined_signal) > 0.6
-    ? { border: "border-emerald-400/25", text: "✓ Strong alignment", color: "text-emerald-400" }
-    : { border: "border-cyan-400/20", text: "Moderate signal", color: "text-cyan-400" };
-
-  const CIRCUMFERENCE = 251.3;
-  const offset = CIRCUMFERENCE - (scoreNorm / 100) * CIRCUMFERENCE;
+/** The chance of a higher close tomorrow. The ring starts at 50% and fills toward up or down. */
+export function OracleScore({ forecast }: { forecast: CoinForecast }) {
+  const call = forecast.direction;
+  const up = call.chance > 0.5;
+  const none = call.confidence === "none";
+  const color = none ? "var(--color-oracle-muted)" : up ? "var(--color-oracle-up)" : "var(--color-oracle-down)";
+  // Ten points away from 50% fills half the ring. Real forecasts almost never go further.
+  const arc = Math.min(Math.abs(call.chance - 0.5) / 0.1, 1) * (AROUND / 2);
+  const measured = call.measured;
 
   return (
-    <div className={clsx("glass-static rounded-2xl p-6 text-center", isWeak && "border-amber-400/35")}>
-      <p className="text-[10px] font-mono text-white/30 uppercase tracking-[0.2em] mb-5">Oracle Score</p>
-
-      <div className="relative inline-flex items-center justify-center">
-        <svg width="130" height="130" viewBox="0 0 100 100">
-          {/* Outer ring */}
-          <circle cx="50" cy="50" r="44" fill="none" stroke="rgba(255,255,255,0.04)" strokeWidth="1" />
-          {/* Track */}
-          <circle cx="50" cy="50" r="40" fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth="7" />
-          {/* Score arc */}
-          <circle
-            cx="50" cy="50" r="40"
-            fill="none"
-            stroke={color}
-            strokeWidth="7"
-            strokeLinecap="round"
-            strokeDasharray={CIRCUMFERENCE}
-            strokeDashoffset={offset}
-            transform="rotate(-90 50 50)"
-            style={{ transition: "stroke-dashoffset 1.2s ease-out", filter: `drop-shadow(0 0 6px ${color}60)` }}
-          />
-        </svg>
-        <div className="absolute inset-0 flex flex-col items-center justify-center">
-          <span className="font-mono text-3xl font-bold tabular-nums" style={{ color }}>
-            {scoreNorm}
-          </span>
-          <span className="text-[9px] font-mono mt-0.5 tracking-wider" style={{ color }}>
-            {label}
-          </span>
+    <Card title="Next day" aside={<span className="text-xs text-oracle-muted">close of {formatDay(forecast.range[0].date)}</span>}>
+      <div className="flex items-center gap-5">
+        <div className="relative shrink-0">
+          <svg width="112" height="112" viewBox="0 0 100 100" aria-hidden>
+            <circle cx="50" cy="50" r="42" fill="none" stroke="rgb(255 255 255 / 0.08)" strokeWidth="7" />
+            <circle
+              cx="50" cy="50" r="42" fill="none"
+              stroke={color} strokeWidth="7"
+              strokeDasharray={`${arc} ${AROUND}`}
+              transform={up ? "rotate(-90 50 50)" : "translate(100 0) scale(-1 1) rotate(-90 50 50)"}
+            />
+            <line x1="50" y1="2.5" x2="50" y2="13.5" stroke="rgb(255 255 255 / 0.55)" strokeWidth="1.2" />
+          </svg>
+          <div className="absolute inset-0 flex flex-col items-center justify-center">
+            <span className="text-2xl font-semibold">{formatShare(call.chance, 0)}</span>
+            <span className="text-[11px] text-oracle-muted">chance of up</span>
+          </div>
         </div>
-      </div>
-
-      <div className="mt-4 space-y-1">
-        <div className="text-white/35 text-[11px] font-mono">
-          Confidence: <span className="text-white/60 font-medium">{signals.confidence_pct.toFixed(1)}%</span>
-        </div>
-        <div className="text-white/25 text-[11px] font-mono capitalize">
-          {signals.signal_strength} signal
-        </div>
-      </div>
-
-      {/* Signal Quality Indicator */}
-      <div className={clsx(
-        "mt-4 px-3 py-2 rounded-lg text-[10px] font-mono border",
-        signalQuality.border,
-        isWeak ? "bg-amber-400/[0.03]" : "bg-white/[0.015]"
-      )}>
-        <span className={signalQuality.color}>{signalQuality.text}</span>
-        {isWeak && (
-          <p className="text-white/25 mt-1 text-[9px]">
-            Combined signal: {signals.combined_signal.toFixed(3)} (near neutral)
+        <div>
+          <p className={clsx("text-lg font-semibold", none ? "text-oracle-text" : up ? "text-oracle-up-text" : "text-oracle-down-text")}>
+            {!none && <span aria-hidden>{up ? "▲ " : "▼ "}</span>}
+            {directionWords(call)}
           </p>
-        )}
+          <p className="mt-1 text-xs leading-relaxed text-oracle-soft">
+            Expected move: about ±{forecast.volatility.next_day_pct.toFixed(1)}%.{" "}
+            {{
+              calm: "That is calmer than usual.",
+              normal: "That is normal for this coin.",
+              rough: "That is rougher than usual.",
+            }[forecast.volatility.mood]}
+          </p>
+        </div>
       </div>
-    </div>
+      {measured && (
+        <p className="mt-4 border-t border-white/[0.07] pt-3 text-xs leading-relaxed text-oracle-muted">
+          {none ? "Forecasts this unsure" : "Calls this confident"} were right{" "}
+          <span className="text-oracle-text">{formatShare(measured.accuracy)}</span> of the time in{" "}
+          {measured.count.toLocaleString("en-US")} past tests (margin {formatShare(measured.low)} to{" "}
+          {formatShare(measured.high)}). {none && "That is too close to a coin flip to act on."}
+        </p>
+      )}
+    </Card>
   );
 }
