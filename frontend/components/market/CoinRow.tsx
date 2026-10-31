@@ -1,84 +1,54 @@
 import Link from "next/link";
-import Image from "next/image";
-import { CoinMarket } from "@/lib/api";
-import { formatCurrency, formatPct } from "@/lib/formatters";
-import { DEFAULT_CURRENCY, DEFAULT_CURRENCY_SYMBOL } from "@/lib/constants";
-import { clsx } from "clsx";
+import { CoinIcon } from "@/components/ui/CoinIcon";
+import type { MarketCoin } from "@/lib/engine-types";
+import { formatCompact, formatPct, formatPrice } from "@/lib/formatters";
 
-interface Props {
-  coin:  CoinMarket;
-  rank:  number;
+export function CoinRow({ coin, currency }: { coin: MarketCoin; currency: string }) {
+  return (
+    <tr className="relative border-b border-white/[0.05] hover:bg-white/[0.03]">
+      <td className="py-2.5 pr-2 font-mono text-xs text-oracle-muted tabular-nums">{coin.rank ?? "–"}</td>
+      <td className="px-3 py-2.5">
+        <Link href={`/coin?id=${coin.id}`} className="flex items-center gap-2.5 after:absolute after:inset-0">
+          <CoinIcon src={coin.image} ticker={coin.symbol} size={22} />
+          <span className="font-medium">{coin.name}</span>
+          <span className="font-mono text-xs text-oracle-muted">{coin.symbol}</span>
+        </Link>
+      </td>
+      <td className="px-3 py-2.5 text-right font-mono text-[13px] tabular-nums">{formatPrice(coin.price, currency)}</td>
+      <Change value={coin.change_1h} />
+      <Change value={coin.change_24h} />
+      <Change value={coin.change_7d} />
+      <td className="px-3 py-2.5 text-right font-mono text-[13px] text-oracle-soft tabular-nums">
+        {formatCompact(coin.market_cap, currency)}
+      </td>
+      <td className="px-3 py-2.5 text-right font-mono text-[13px] text-oracle-soft tabular-nums">
+        {formatCompact(coin.volume, currency)}
+      </td>
+      <td className="py-2.5 pl-5"><Sparkline prices={coin.week} /></td>
+    </tr>
+  );
 }
 
-function PctCell({ value }: { value?: number }) {
-  const v = value ?? 0;
-  const color = v >= 0 ? "text-emerald-400" : "text-rose-400";
-  const bg    = v >= 0 ? "bg-emerald-400/10" : "bg-rose-400/10";
+function Change({ value }: { value: number | null }) {
+  const color = value === null ? "text-oracle-muted" : value >= 0 ? "text-oracle-up-text" : "text-oracle-down-text";
   return (
-    <span className={`inline-block font-mono text-xs px-1.5 py-0.5 rounded ${color} ${bg} tabular-nums`}>
-      {formatPct(v)}
-    </span>
+    <td className={`px-3 py-2.5 text-right font-mono text-[13px] tabular-nums ${color}`}>
+      {value === null ? "–" : formatPct(value)}
+    </td>
   );
 }
 
 function Sparkline({ prices }: { prices: number[] }) {
-  if (!prices?.length) return <span className="text-oracle-muted text-xs">—</span>;
-
-  const w = 60, h = 24;
+  if (prices.length < 2) return null;
+  const [w, h] = [88, 26];
   const min = Math.min(...prices);
-  const max = Math.max(...prices);
-  const range = max - min || 1;
+  const range = Math.max(...prices) - min || 1;
   const points = prices
-    .map((p, i) => `${(i / (prices.length - 1)) * w},${h - ((p - min) / range) * h}`)
+    .map((p, i) => `${((i / (prices.length - 1)) * w).toFixed(1)},${(h - ((p - min) / range) * h).toFixed(1)}`)
     .join(" ");
-
-  const isUp = prices[prices.length - 1] >= prices[0];
-
   return (
-    <svg width={w} height={h} className="overflow-visible">
-      <polyline
-        points={points}
-        fill="none"
-        stroke={isUp ? "#10b981" : "#f43f5e"}
-        strokeWidth="1.5"
-      />
+    <svg width={w} height={h} className="overflow-visible" aria-hidden>
+      <polyline points={points} fill="none" stroke="var(--color-oracle-muted)" strokeWidth="1.5" strokeLinejoin="round" />
     </svg>
-  );
-}
-
-export function CoinRow({ coin, rank }: Props) {
-  return (
-    <tr className="border-b border-white/[0.04] hover:bg-white/[0.03] transition-colors group cursor-pointer">
-      <td className="px-5 py-3.5 text-white/30 text-xs font-mono w-10 tabular-nums">{rank}</td>
-      <td className="px-4 py-3.5">
-        <Link href={`/coin/${coin.id}`} className="flex items-center gap-2.5 group-hover:opacity-90 transition-opacity">
-          <Image src={coin.image} alt={coin.name} width={22} height={22} className="rounded-full" />
-          <span className="text-white/90 text-sm font-medium">{coin.name}</span>
-          <span className="text-white/30 text-xs font-mono uppercase">{coin.symbol}</span>
-        </Link>
-      </td>
-      <td className="px-4 py-3.5 text-right">
-        <span className="font-mono text-sm text-white/85 font-medium tabular-nums">
-          {formatCurrency(coin.current_price, DEFAULT_CURRENCY_SYMBOL, DEFAULT_CURRENCY)}
-        </span>
-      </td>
-      <td className="px-4 py-3.5 text-right"><PctCell value={coin.price_change_percentage_1h_in_currency} /></td>
-      <td className="px-4 py-3.5 text-right"><PctCell value={coin.price_change_percentage_24h} /></td>
-      <td className="px-4 py-3.5 text-right"><PctCell value={coin.price_change_percentage_7d_in_currency} /></td>
-      <td className="px-4 py-3.5 text-right">
-        <span className="font-mono text-xs text-white/35 tabular-nums">
-          {formatCurrency(coin.market_cap, DEFAULT_CURRENCY_SYMBOL, DEFAULT_CURRENCY)}
-        </span>
-      </td>
-      <td className="px-4 py-3.5"><Sparkline prices={coin.sparkline_in_7d?.price ?? []} /></td>
-      <td className="px-4 py-3.5">
-        <Link
-          href={`/coin/${coin.id}`}
-          className="px-3 py-1.5 text-[11px] font-mono rounded-lg border border-white/[0.12] text-white/50 hover:border-cyan-400/50 hover:text-cyan-400 transition-all"
-        >
-          Predict
-        </Link>
-      </td>
-    </tr>
   );
 }

@@ -1,91 +1,88 @@
 "use client";
 
 import { useState } from "react";
-import useSWR from "swr";
-import { getTopCoins, CoinMarket } from "@/lib/api";
 import { CoinRow } from "./CoinRow";
+import { Card, Notice } from "@/components/ui/Card";
 import { LoadingSkeleton } from "@/components/ui/LoadingSkeleton";
-import { DEFAULT_CURRENCY } from "@/lib/constants";
+import type { MarketCoin, MarketList } from "@/lib/engine-types";
+import { useApi } from "@/lib/hooks/useApi";
+import { useSettings } from "@/lib/hooks/useSettings";
 
-type SortKey = "rank" | "price" | "change_24h" | "market_cap" | "volume";
+type Key = "rank" | "price" | "change_1h" | "change_24h" | "change_7d" | "market_cap" | "volume";
+
+const COLUMNS: { key: Key; label: string }[] = [
+  { key: "price",      label: "Price" },
+  { key: "change_1h",  label: "1h" },
+  { key: "change_24h", label: "24h" },
+  { key: "change_7d",  label: "7d" },
+  { key: "market_cap", label: "Market cap" },
+  { key: "volume",     label: "24h volume" },
+];
 
 export function MarketOverview() {
-  const [sortKey, setSortKey]   = useState<SortKey>("rank");
-  const [sortAsc, setSortAsc]   = useState(true);
-  const currency                = DEFAULT_CURRENCY.toLowerCase();
-
-  const { data: coins = [], isLoading } = useSWR<CoinMarket[]>(
-    `coins:${currency}`,
-    () => getTopCoins(currency, 100),
-    { refreshInterval: 60_000 }
+  const [sort, setSort] = useState<{ key: Key; up: boolean }>({ key: "rank", up: true });
+  const [all, setAll] = useState(false);
+  const { settings } = useSettings();
+  const { data, error } = useApi<MarketList>(
+    settings ? `/api/coins/list?vs_currency=${settings.currency}&per_page=100` : null,
+    60,
   );
 
-  const handleSort = (key: SortKey) => {
-    if (sortKey === key) setSortAsc((p) => !p);
-    else { setSortKey(key); setSortAsc(false); }
-  };
+  const value = (c: MarketCoin) => c[sort.key] ?? (sort.up ? Infinity : -Infinity);
+  const sorted = [...(data?.coins ?? [])].sort((a, b) => (value(a) - value(b)) * (sort.up ? 1 : -1));
+  const shown = all ? sorted : sorted.slice(0, 25);
 
-  const sorted = [...coins].sort((a, b) => {
-    let av = 0, bv = 0;
-    if (sortKey === "rank")       { av = a.market_cap_rank; bv = b.market_cap_rank; }
-    if (sortKey === "price")      { av = a.current_price;   bv = b.current_price; }
-    if (sortKey === "change_24h") { av = a.price_change_percentage_24h; bv = b.price_change_percentage_24h; }
-    if (sortKey === "market_cap") { av = a.market_cap; bv = b.market_cap; }
-    if (sortKey === "volume")     { av = a.total_volume; bv = b.total_volume; }
-    return sortAsc ? av - bv : bv - av;
-  });
-
-  const th = (label: string, key: SortKey) => (
+  const header = (key: Key, label: string, left = false) => (
     <th
       key={key}
-      onClick={() => handleSort(key)}
-      className="px-4 py-3 text-right text-[11px] font-mono text-white/30 uppercase tracking-wider cursor-pointer hover:text-white/65 transition-colors select-none"
+      scope="col"
+      aria-sort={sort.key === key ? (sort.up ? "ascending" : "descending") : undefined}
+      className={left ? "py-2 pr-2 text-left font-normal" : "px-3 py-2 text-right font-normal"}
     >
-      {label}{sortKey === key ? (sortAsc ? " ▲" : " ▼") : ""}
+      <button
+        type="button"
+        className="hover:text-oracle-text"
+        // Rank starts at the top; everything else starts with the biggest.
+        onClick={() => setSort((s) => ({ key, up: s.key === key ? !s.up : key === "rank" }))}
+      >
+        {label}
+        {sort.key === key && <span aria-hidden>{sort.up ? " ▲" : " ▼"}</span>}
+      </button>
     </th>
   );
 
   return (
-    <div className="glass-static rounded-2xl overflow-hidden">
-      <div className="px-6 py-4 border-b border-white/[0.06] flex items-center justify-between">
-        <h2 className="font-display text-lg text-white/90 tracking-wide">Market Overview</h2>
-        <span className="text-white/30 text-[11px] font-mono">
-          Top {coins.length} · auto-refreshes
-        </span>
-      </div>
-
-      <div className="overflow-x-auto">
-        <table className="w-full">
-          <thead>
-            <tr className="border-b border-white/[0.05]">
-              <th className="px-5 py-3 text-left text-[11px] font-mono text-white/30 uppercase tracking-wider w-10">#</th>
-              <th className="px-4 py-3 text-left text-[11px] font-mono text-white/30 uppercase tracking-wider">Coin</th>
-              {th("Price",      "price")}
-              {th("1h",         "rank")}
-              {th("24h",        "change_24h")}
-              <th className="px-4 py-3 text-right text-[11px] font-mono text-white/30 uppercase tracking-wider">7d</th>
-              {th("Market Cap", "market_cap")}
-              <th className="px-4 py-3 text-left  text-[11px] font-mono text-white/30 uppercase tracking-wider">7d Chart</th>
-              <th className="px-4 py-3 w-24" />
-            </tr>
-          </thead>
-          <tbody>
-            {isLoading ? (
-              Array.from({ length: 10 }).map((_, i) => (
-                <tr key={i} className="border-b border-white/[0.04]">
-                  <td colSpan={9} className="px-5 py-3">
-                    <LoadingSkeleton className="h-8" />
-                  </td>
+    <Card title="Market" aside={<span className="text-xs text-oracle-muted">Top 100 from CoinGecko, updated every minute</span>}>
+      {error && !data && <Notice bad>{error.message}</Notice>}
+      {!error && !data && (
+        <div className="space-y-2">
+          {Array.from({ length: 10 }, (_, i) => <LoadingSkeleton key={i} className="h-10" />)}
+        </div>
+      )}
+      {data && (
+        <>
+          <div className="-mx-5 overflow-x-auto px-5">
+            <table className="w-full min-w-[820px] text-sm">
+              <thead>
+                <tr className="border-b border-white/[0.08] text-xs text-oracle-muted">
+                  {header("rank", "#", true)}
+                  <th scope="col" className="px-3 py-2 text-left font-normal">Coin</th>
+                  {COLUMNS.map((c) => header(c.key, c.label))}
+                  <th scope="col" className="py-2 pl-5 text-left font-normal">Last 7 days</th>
                 </tr>
-              ))
-            ) : (
-              sorted.map((coin, i) => (
-                <CoinRow key={coin.id} coin={coin} rank={coin.market_cap_rank ?? i + 1} />
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
-    </div>
+              </thead>
+              <tbody>
+                {shown.map((coin) => <CoinRow key={coin.id} coin={coin} currency={data.currency} />)}
+              </tbody>
+            </table>
+          </div>
+          {sorted.length > 25 && (
+            <button type="button" className="chip mt-4" onClick={() => setAll((v) => !v)}>
+              {all ? "Show the first 25" : `Show all ${sorted.length}`}
+            </button>
+          )}
+        </>
+      )}
+    </Card>
   );
 }

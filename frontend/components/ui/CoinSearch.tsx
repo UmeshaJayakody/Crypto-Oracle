@@ -1,89 +1,109 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
-import Image from "next/image";
-import { searchCoins } from "@/lib/api";
+import { useRouter } from "next/navigation";
+import { useEffect, useId, useRef, useState } from "react";
+import { clsx } from "clsx";
+import { CoinIcon } from "@/components/ui/CoinIcon";
+import type { CoinHit } from "@/lib/engine-types";
+import { useApi } from "@/lib/hooks/useApi";
 
-interface SearchResult {
-  id:     string;
-  name:   string;
-  symbol: string;
-  thumb:  string;
-}
+/** Finds any coin by name or ticker and opens its page. */
+export function CoinSearch() {
+  const router = useRouter();
+  const listId = useId();
+  const box = useRef<HTMLDivElement>(null);
+  const [text, setText] = useState("");
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
 
-interface Props {
-  onSelect:    (coinId: string) => void;
-  placeholder?: string;
-}
-
-export function CoinSearch({ onSelect, placeholder = "Search coins..." }: Props) {
-  const [query,   setQuery]   = useState("");
-  const [results, setResults] = useState<SearchResult[]>([]);
-  const [open,    setOpen]    = useState(false);
-  const [loading, setLoading] = useState(false);
-  const debounceRef = useRef<ReturnType<typeof setTimeout>>();
+  // Wait for a short pause in typing, so one word is one request.
+  useEffect(() => {
+    const timer = setTimeout(() => setQuery(text.trim()), 350);
+    return () => clearTimeout(timer);
+  }, [text]);
 
   useEffect(() => {
-    clearTimeout(debounceRef.current);
-    if (query.length < 2) { setResults([]); setOpen(false); return; }
+    const close = (e: MouseEvent) => {
+      if (!box.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, []);
 
-    debounceRef.current = setTimeout(async () => {
-      setLoading(true);
-      try {
-        const res = await searchCoins(query);
-        setResults(res);
-        setOpen(true);
-      } catch {
-        setResults([]);
-      } finally {
-        setLoading(false);
-      }
-    }, 300);
+  const ready = query.length >= 2;
+  const { data, error, isLoading } = useApi<CoinHit[]>(
+    ready ? `/api/coins/search?q=${encodeURIComponent(query)}` : null,
+  );
+  const hits = ready ? (data ?? []) : [];
 
-    return () => clearTimeout(debounceRef.current);
-  }, [query]);
-
-  const handleSelect = (id: string) => {
+  const choose = (hit: CoinHit | undefined) => {
+    if (!hit) return;
+    setText("");
     setQuery("");
     setOpen(false);
-    setResults([]);
-    onSelect(id);
+    router.push(`/coin?id=${encodeURIComponent(hit.id)}`);
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      setActive((i) => (hits.length ? (i + step + hits.length) % hits.length : 0));
+    } else if (e.key === "Enter") {
+      choose(hits[active]);
+    } else if (e.key === "Escape") {
+      setOpen(false);
+    }
   };
 
   return (
-    <div className="relative">
-      <div className="relative">
-        <input
-          type="text"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={placeholder}
-          className="w-full bg-oracle-surface border border-oracle-border rounded px-3 py-1.5 text-oracle-text text-sm font-mono placeholder:text-oracle-muted focus:border-oracle-cyan outline-none pr-8"
-        />
-        {loading && (
-          <svg className="absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 animate-spin text-oracle-cyan" viewBox="0 0 24 24" fill="none">
-            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
-          </svg>
-        )}
-      </div>
-
-      {open && results.length > 0 && (
-        <div className="absolute top-full mt-1 left-0 right-0 z-50 bg-oracle-card border border-oracle-border rounded shadow-lg overflow-hidden">
-          {results.map((r) => (
-            <button
-              key={r.id}
-              onClick={() => handleSelect(r.id)}
-              className="w-full flex items-center gap-2 px-3 py-2 hover:bg-oracle-surface transition-colors text-left"
+    <div ref={box} className="relative">
+      <input
+        type="search"
+        role="combobox"
+        aria-label="Search coins"
+        aria-expanded={open && ready}
+        aria-controls={listId}
+        aria-activedescendant={open && hits.length ? `${listId}-${active}` : undefined}
+        placeholder="Search any coin"
+        autoComplete="off"
+        value={text}
+        onChange={(e) => {
+          setText(e.target.value);
+          setActive(0);
+          setOpen(true);
+        }}
+        onFocus={() => setOpen(true)}
+        onKeyDown={onKeyDown}
+      />
+      {open && ready && (
+        <ul
+          id={listId}
+          role="listbox"
+          className="absolute inset-x-0 top-full mt-1 overflow-hidden rounded-lg border border-white/[0.14] bg-oracle-card shadow-2xl"
+        >
+          {hits.map((hit, i) => (
+            <li
+              key={hit.id}
+              id={`${listId}-${i}`}
+              role="option"
+              aria-selected={i === active}
+              onMouseDown={() => choose(hit)}
+              onMouseEnter={() => setActive(i)}
+              className={clsx("flex cursor-pointer items-center gap-2.5 px-3 py-2 text-sm", i === active && "bg-white/[0.07]")}
             >
-              {r.thumb && (
-                <Image src={r.thumb} alt={r.name} width={18} height={18} className="rounded-full" />
-              )}
-              <span className="text-oracle-text text-sm">{r.name}</span>
-              <span className="text-oracle-muted text-xs font-mono uppercase ml-auto">{r.symbol}</span>
-            </button>
+              <CoinIcon src={hit.thumb} ticker={hit.symbol} size={18} />
+              <span className="truncate">{hit.name}</span>
+              <span className="ml-auto font-mono text-xs text-oracle-muted">{hit.symbol}</span>
+            </li>
           ))}
-        </div>
+          {hits.length === 0 && (
+            <li className="px-3 py-2.5 text-sm text-oracle-muted">
+              {error ? error.message : isLoading || query !== text.trim() ? "Searching…" : "No coin found"}
+            </li>
+          )}
+        </ul>
       )}
     </div>
   );
