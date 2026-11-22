@@ -1,61 +1,56 @@
 "use client";
 
 import { useState } from "react";
-import { useNews } from "@/lib/hooks/useNews";
 import { NewsCard } from "./NewsCard";
+import { Card, Notice } from "@/components/ui/Card";
+import { Choices } from "@/components/ui/Choices";
 import { LoadingSkeleton } from "@/components/ui/LoadingSkeleton";
+import type { NewsItem } from "@/lib/engine-types";
+import { useApi } from "@/lib/hooks/useApi";
+import { averageScore } from "@/lib/mood";
 
-type Filter = "all" | "bullish" | "bearish" | "neutral";
+type Scope = "coin" | "market";
 
-interface Props {
-  coinId:    string;
-  hoursBack?: number;
-}
-
-export function NewsFeed({ coinId, hoursBack = 12 }: Props) {
-  const [filter, setFilter] = useState<Filter>("all");
-  const { articles, loading } = useNews(coinId, hoursBack);
-
-  const filtered = articles.filter((a) => filter === "all" || a.sentiment_label === filter);
+/** News about one coin, and news about the whole market that also moves it. */
+export function NewsFeed({ coinId, ticker, hours }: { coinId: string; ticker: string; hours: number }) {
+  const [scope, setScope] = useState<Scope>("coin");
+  const { data, error } = useApi<NewsItem[]>(
+    `/api/news/${encodeURIComponent(coinId)}?hours_back=${Math.max(hours, 72)}&limit=100`,
+    300,
+  );
+  const about = data?.filter((n) => n.coins.includes(coinId)) ?? [];
+  const market = data?.filter((n) => !n.coins.includes(coinId)) ?? [];
+  const shown = (scope === "coin" ? about : market).slice(0, 12);
+  const average = averageScore(about);
 
   return (
-    <div className="flex flex-col h-full">
-      {/* Filter tabs */}
-      <div className="flex items-center gap-1.5 px-4 py-3 border-b border-white/[0.05]" style={{ background: 'rgba(255,255,255,0.015)' }}>
-        {(["all", "bullish", "bearish", "neutral"] as Filter[]).map((f) => (
-          <button
-            key={f}
-            onClick={() => setFilter(f)}
-            className={`px-2.5 py-1 rounded-lg text-[10px] font-mono capitalize transition-colors ${
-              filter === f
-                ? f === "bullish" ? "bg-emerald-400/15 text-emerald-400 border border-emerald-400/25"
-                  : f === "bearish" ? "bg-rose-400/15 text-rose-400 border border-rose-400/25"
-                  : "bg-cyan-400/15 text-cyan-400 border border-cyan-400/25"
-                : "text-white/30 hover:text-white/60 border border-transparent"
-            }`}
-          >
-            {f === "all" ? `All (${articles.length})` : f.toUpperCase()}
-          </button>
-        ))}
-        <span className="ml-auto text-white/20 text-[10px] font-mono">News Intelligence</span>
+    <Card
+      title="News"
+      aside={
+        <Choices<Scope>
+          quiet
+          label="News about"
+          options={[
+            { value: "coin", label: `${ticker} (${about.length})` },
+            { value: "market", label: `Whole market (${market.length})` },
+          ]}
+          value={scope}
+          onChange={setScope}
+        />
+      }
+    >
+      {average && scope === "coin" && (
+        <p className="mb-3 text-xs text-oracle-muted">
+          Claude&apos;s average score: {average.value.toFixed(2)} from {average.count} headlines. It is shown for you to
+          read and does not change the forecast.
+        </p>
+      )}
+      {error && !data && <Notice bad>{error.message}</Notice>}
+      {!error && !data && <LoadingSkeleton className="h-40" />}
+      {data && shown.length === 0 && <Notice>No news about this in the last {Math.max(hours, 72)} hours.</Notice>}
+      <div className="grid gap-3 md:grid-cols-2">
+        {shown.map((article) => <NewsCard key={article.id} article={article} compact />)}
       </div>
-
-      {/* Articles */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-3">
-        {loading ? (
-          Array.from({ length: 3 }).map((_, i) => (
-            <LoadingSkeleton key={i} className="h-28" />
-          ))
-        ) : filtered.length === 0 ? (
-          <div className="text-center text-white/25 text-sm py-12">
-            No {filter !== "all" ? filter : ""} news in the last {hoursBack}h.
-          </div>
-        ) : (
-          filtered.map((article, i) => (
-            <NewsCard key={i} article={article} compact />
-          ))
-        )}
-      </div>
-    </div>
+    </Card>
   );
 }

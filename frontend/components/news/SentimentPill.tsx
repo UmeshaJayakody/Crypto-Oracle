@@ -1,32 +1,32 @@
 import { clsx } from "clsx";
+import type { NewsScore } from "@/lib/engine-types";
+import { moodOf } from "@/lib/mood";
 
-interface Props {
-  label?: string | null;
-  score?: number;
-  size?:  "sm" | "md";
-}
-
-export function SentimentPill({ label, score, size = "sm" }: Props) {
-  const safeLabel = typeof label === "string" && label.trim().length > 0 ? label : "neutral";
-  const norm = safeLabel.toLowerCase();
-
-  const styles = {
-    bullish: "pill-bull",
-    bearish: "pill-bear",
-    neutral: "pill-neut",
-  }[norm] ?? "pill-neut";
-
+/** Claude's score for one headline. */
+export function SentimentPill({ score }: { score: NewsScore | null }) {
+  const mood = moodOf(score?.score);
+  if (!score || mood === "unscored") return <span className="text-xs text-oracle-muted">Not scored</span>;
+  const { icon, word } = {
+    good: { icon: "▲", word: "Good" },
+    bad: { icon: "▼", word: "Bad" },
+    neutral: { icon: "●", word: "Neutral" },
+  }[mood];
   return (
-    <span className={clsx(
-      "inline-flex items-center gap-1 rounded-lg font-mono capitalize font-medium",
-      size === "sm" ? "px-2 py-0.5 text-[10px]" : "px-2.5 py-1 text-xs",
-      styles,
-    )}>
-      {norm === "bullish" ? "▲" : norm === "bearish" ? "▼" : "●"}
-      {safeLabel}
-      {score !== undefined && (
-        <span className="opacity-60 ml-0.5">{score >= 0 ? "+" : ""}{score.toFixed(2)}</span>
+    <span
+      title={`Scored by ${score.model}`}
+      className={clsx(
+        "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs whitespace-nowrap",
+        mood === "good" && "border-oracle-up/45 text-oracle-up-text",
+        mood === "bad" && "border-oracle-down/45 text-oracle-down-text",
+        mood === "neutral" && "border-white/15 text-oracle-soft",
       )}
+    >
+      <span aria-hidden>{icon}</span>
+      {word}
+      <span className="font-mono">
+        {score.score < 0 ? "−" : "+"}
+        {Math.abs(score.score).toFixed(2)}
+      </span>
     </span>
   );
 }
