@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "oracle": {
+      "type": "stdio",
+      "command": "${CLAUDE_PROJECT_DIR:-.}/bin/oracle.exe",
+      "args": ["mcp"]
+    }
+  }
+}
