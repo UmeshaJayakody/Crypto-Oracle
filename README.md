@@ -1,638 +1,303 @@
 # Crypto Oracle
 
-**AI-powered cryptocurrency price prediction platform with matte glass UI design — combining GPU time-series forecasting, live news intelligence, and market psychology signals into a single unified Oracle Score.**
+**Measured crypto forecasts on your own PC.** Crypto Oracle draws the likely price range of a coin for the next 30 days, makes an up-or-down call only where tests show an edge, and shows exactly how often its forecasts were right.
 
-**Built for:** RTX 3050 6GB • Windows 11 WSL2 • Multi-currency (LKR/USD/EUR/etc) • CUDA 12.4.1
+One program (`oracle.exe`, written in Rust) downloads the prices, trains the model, serves the web app and connects to Claude Code. It needs no GPU, no Docker, no database server and no API key.
 
-**Research-only:** This project is for educational and research purposes **only**. It is **not** financial advice, trading guidance, or a production trading system.
+> **Research tool, not financial advice.** Crypto prices are very hard to predict. The best result below is right about 55 to 58 times in 100, and trading fees are not included.
 
----
+![Bitcoin page of Crypto Oracle: daily candles, the 30-day forecast range with example paths, the next-day call and the price range in 30 days](docs/images/coin-bitcoin.png)
 
-## Platform Preview
+## Contents
 
-![Crypto Oracle Platform Screenshot](image.png)
+- [A tour of the app](#a-tour-of-the-app)
+- [How accurate it is](#how-accurate-it-is)
+- [How a forecast is made](#how-a-forecast-is-made)
+- [Quick start (Windows)](#quick-start-windows)
+- [Claude Code connector](#claude-code-connector)
+- [Data sources](#data-sources)
+- [Testing new ideas](#testing-new-ideas)
+- [Commands](#commands)
+- [Project structure](#project-structure)
+- [Working on it](#working-on-it)
+- [Privacy and limits](#privacy-and-limits)
 
----
-
-## What Is Crypto Oracle?
-
-A full-stack production-grade platform that answers: *which direction is this crypto asset likely to move over the next 1–30 days?*
-
-Four independent intelligence signals run in parallel, fused into a single **Oracle Score (0–100)** displayed on a modern matte glass interface with white text hierarchy and subtle backdrop blur effects:
-
-| Signal | Source | Weight |
-|--------|--------|--------|
-| Price pattern forecast | Amazon Chronos-2 (GPU) | 35% |
-| News sentiment analysis | Claude Haiku (AI) | 35% |
-| Market psychology | Fear & Greed Index | 20% |
-| Community pulse | Reddit hot posts | 10% |
-
-The result is a score from 0 to 100 (strong bearish → strong bullish) with a confidence percentage and an adjusted price forecast showing expected high, median, and low.
-
----
-
-## How It Works
-
-### 1. Price Data Collection
-
-When you run a prediction, the system first fetches historical OHLCV price data from CoinGecko for your chosen coin and currency (default: LKR). It collects up to 365 days of daily candles, which become the context window for the AI forecasting model.
-
-### 2. News Intelligence (Claude Haiku)
-
-Simultaneously, the system pulls articles from six RSS feeds — CoinTelegraph, CoinDesk, Decrypt, Reuters, Bitcoin.com, and CryptoSlate — published within your chosen time window (default: last 12 hours). Articles are filtered for relevance to your coin and passed to Claude Haiku, Anthropic's fast and cost-efficient AI model.
-
-Claude reads the headlines and summaries, then returns a structured sentiment score from -1.0 (strongly bearish) to +1.0 (strongly bullish), a confidence level, key market factors it identified, and a 2–3 sentence plain-English summary explaining its reasoning. It also scores each individual article.
-
-Claude's self-reported confidence level directly attenuates how much weight its score carries in the final fusion — high confidence news has full impact, low confidence news is dampened by 55%.
-
-### 3. Reddit Sentiment
-
-The system fetches hot posts from r/CryptoCurrency and r/Bitcoin using the public Reddit JSON API (no authentication required). Posts matching the coin's keywords are collected and their upvote ratios averaged. A ratio above 0.5 maps to a bullish signal; below 0.5 maps to bearish. This acts as a real-time community pulse check.
-
-### 4. Fear & Greed Index
-
-The platform fetches the current Crypto Fear & Greed Index from alternative.me (free, no API key). The 0–100 index value is normalized to the -1 to +1 signal scale. It also tracks the previous day's value to show whether market psychology is rising or falling.
-
-### 5. Chronos-2 GPU Forecast
-
-The historical prices are passed directly to **Amazon Chronos-2**, a state-of-the-art time-series foundation model running on your RTX 3050 GPU using bfloat16 precision. The model generates 20 independent price trajectory samples over your chosen forecast horizon (1–30 days), then computes:
-
-- **Median** — the central forecast line
-- **Lower band** — 10th percentile (pessimistic)
-- **Upper band** — 90th percentile (optimistic)
-- **Chronos signal** — direction and magnitude of the price slope, normalized to -1 to +1
-
-The GPU inference typically completes in 2–5 seconds on the RTX 3050.
-
-### 6. Signal Fusion
-
-All four signals are combined with their respective weights into a single **combined signal** between -1 and +1. This is then:
-
-- Converted to an **Oracle Score** from 0 to 100
-- Used to **nudge the Chronos price forecast** by up to ±5% per day (decaying for farther-out days)
-- Used to **widen or narrow the confidence bands** based on news certainty
-
-The Oracle Score maps to a direction and strength label:
-
-| Score | Direction | Strength |
-|-------|-----------|----------|
-| 70–100 | Bullish | Strong |
-| 55–70 | Bullish | Moderate |
-| 45–55 | Neutral | Weak |
-| 30–45 | Bearish | Moderate |
-| 0–30 | Bearish | Strong |
-
-### 7. Caching
-
-Completed predictions are cached in memory for 1 hour. News and sentiment are cached for 5–10 minutes. This means repeated requests for the same parameters return in under 100ms rather than 5–10 seconds.
-
----
-
-## Accuracy Expectations
-
-| Forecast Horizon | Direction Accuracy |
-|------------------|--------------------|
-| 1 day | ~72–76% |
-| 3 days | ~65–69% |
-| 7 days | ~61–65% |
-| 14 days | ~55–59% |
-| 30 days | ~50–54% |
-
-These are directional accuracy estimates (up vs. down), not price-level accuracy. Crypto markets are highly volatile. **This platform is for educational and research use only — never make financial decisions based solely on AI predictions.**
-
----
-
-## Interpreting Predictions
-
-### Understanding Signal Strength
-
-Not all predictions are created equal. The **combined signal** value (ranging from -1 to +1) reveals the consensus strength across all four intelligence sources:
-
-| Combined Signal | Quality | Tradability | UI Indicator |
-|----------------|---------|-------------|--------------|
-| **> +0.6 or < -0.6** | Strong | High confidence | Green checkmark "Strong alignment" |
-| **+0.3 to +0.6** or **-0.3 to -0.6** | Moderate | Use with other data | Cyan "Moderate signal" |
-| **-0.2 to +0.2** | Weak/Conflicting | Not actionable | Amber warning "Conflicting signals" |
-
-### When to Trust a Prediction
-
-**High Quality Predictions:**
-- Combined signal magnitude > 0.3 (far from neutral)
-- All four signals aligned in the same direction
-- Narrow confidence bands (< $3,000 for Bitcoin)
-- News confidence > 75%
-- Fear & Greed index moving in same direction as other signals
-
-**Low Quality Predictions (Wait for Better Setup):**
-- Combined signal near zero (-0.2 to +0.2)
-- Conflicting signals (e.g., Fear/Greed bearish but News/Reddit bullish)
-- Wide confidence bands (> $5,000 for Bitcoin)
-- News confidence < 50%
-- Low Reddit engagement (< 5 matching posts)
-
-### Real-World Example: Conflicting Signals
-
-**Scenario:** You run a prediction and see:
-
-```
-Signal Breakdown:
-• Chronos:    -0.030 (35%) — GPU sees slight bearish pattern
-• News LLM:   +0.380 (35%) — Claude found moderate bullish sentiment  
-• Fear/Greed: -0.760 (20%) — Strong fear in market (dominant bearish)
-• Reddit:     +0.667 (10%) — Community is bullish
-
-Combined Signal: +0.004 (Oracle)
-```
-
-**Interpretation:** The combined signal of +0.004 is essentially **neutral**. While news and Reddit sentiment are positive, the Fear & Greed index is in strong fear territory (-0.76), creating a conflict. This is **not an actionable prediction** — wait for signals to align before making decisions.
-
-The Oracle Score card will show an **amber warning banner** with "Conflicting signals" to alert you that this prediction has low reliability.
-
-### Why 72–76% Is Near Maximum for 1-Day Predictions
-
-Cryptocurrency markets are inherently chaotic systems influenced by factors no model can predict: regulatory surprises, whale movements, black swan events, social media viral moments, and quantum effects from other markets. Even professional algorithmic traders rarely exceed 65–70% directional accuracy on intraday crypto moves.
-
-**72–76% accuracy for next-day direction is already exceptional.** Higher accuracy rates would imply market inefficiency that would self-correct once exploited at scale.
-
-### How to Improve Prediction Quality
-
-Rather than chasing higher accuracy percentages, focus on **using predictions more intelligently:**
-
-1. **Use longer forecast horizons** — 7-day and 14-day predictions smooth out daily noise
-2. **Extend history length** — Increase from 90 days to 180 days for better pattern recognition
-3. **Increase GPU samples** — Raise from 20 to 50–100 samples for tighter confidence bands
-4. **Widen news window** — Use 24-hour news instead of 12-hour for more comprehensive sentiment
-5. **Wait for signal alignment** — Only act when all four signals point the same direction
-6. **Use stop-losses** — Even 75% accuracy means 1 in 4 predictions are wrong
-
----
-
-## Tech Stack
-
-| Layer | Technology |
-|-------|------------|
-| AI Forecasting | Amazon Chronos-2 (HuggingFace, bfloat16, CUDA 12.4.1) |
-| AI Sentiment | Claude Haiku 4-5 via Anthropic API |
-| Backend API | FastAPI + Python 3.11 + Uvicorn ASGI |
-| Frontend | Next.js 16.1.6 (Turbopack) + React 19 + TypeScript 5.8 |
-| UI Framework | **Tailwind CSS v4** (CSS-first with `@utility`, `@theme`) |
-| Design System | Matte glass cards (`backdrop-filter: blur(16px)`) + white opacity hierarchy |
-| Charts | TradingView Lightweight Charts v5 |
-| Database | PostgreSQL 15 Alpine |
-| ORM | Prisma v7 (frontend) + SQLAlchemy async (backend) |
-| Container | Docker Compose v3.9 + NVIDIA GPU passthrough |
-| Price Data | CoinGecko API (free tier, no key) |
-| News | RSS feeds (6 sources, no keys) |
-| Market Data | alternative.me Fear & Greed (free, no key) |
-| State Management | SWR (stale-while-revalidate, auto-refresh) |
-
----
-
-## Hardware Requirements
-
-| Component | Minimum | Used In This Build |
-|-----------|---------|-------------------|
-| GPU | NVIDIA GPU with CUDA 12.1+ | RTX 3050 Laptop 6GB |
-| VRAM | 4 GB (bfloat16) | 6 GB (~2 GB used) |
-| RAM | 12 GB | 16 GB DDR4 |
-| CPU | 4 cores | Intel i5 11th Gen |
-| OS | WSL2 Ubuntu 22.04 | Windows 11 22H2 + WSL2 Ubuntu 22.04 |
-| Docker | Docker Desktop 4.0+ with GPU support | Docker Desktop latest + nvidia-container-toolkit |
-
-> The model also runs on CPU if no GPU is available — inference will be significantly slower (30–60 seconds vs 2–5 seconds).
-
----
-
-## Prerequisites
-
-Before setting up, ensure the following are installed and working in your WSL2 environment:
-
-- **Docker Desktop** with WSL2 integration enabled
-- **NVIDIA Container Toolkit** for GPU passthrough to Docker
-- **NVIDIA drivers** on Windows (not inside WSL2 — Windows drivers are shared)
-- An **Anthropic API key** from [console.anthropic.com](https://console.anthropic.com)
-
-### Install NVIDIA Container Toolkit (WSL2)
-
-Run the following commands inside your WSL2 terminal to enable GPU access inside Docker containers:
-
-1. Add the NVIDIA package repository GPG key and source list
-2. Install `nvidia-container-toolkit`
-3. Configure the Docker runtime
-4. Restart Docker
-
-Verify GPU access works in Docker by running a quick `nvidia-smi` check inside a CUDA container before proceeding.
-
----
-
-## Setup
-
-### Step 1 — Clone or Navigate to the Project
-
-Open a WSL2 terminal and navigate to the `crypto-oracle` directory.
-
-### Step 2 — Configure Environment
-
-Copy `.env.example` to `.env` and open it. The only required change is:
-
-```
-ANTHROPIC_API_KEY=sk-ant-your-actual-key-here
-```
-
-All other values are pre-configured for Sri Lanka defaults (LKR currency, Asia/Colombo timezone). You can adjust them later through the Settings page in the UI.
-
-### Step 3 — Build and Start
-
-Run Docker Compose to build and start all three services (database, backend, frontend):
-
-```
-docker compose up --build
-```
-
-**First run takes 15–20 minutes** — Docker downloads the PyTorch CUDA image (~5 GB), installs dependencies, and when the backend first starts, it downloads the Chronos-2 model weights (~2 GB) from HuggingFace. These are all cached in Docker volumes so subsequent starts take 2–3 minutes.
-
-You will see the backend log `"Chronos-2 model ready."` when the GPU model is loaded and the system is ready to accept predictions.
-
-### Step 4 — Initialize the Database
-
-In a second terminal, run the Prisma migration to create the database tables:
-
-```
-docker compose exec frontend npx prisma db push
-```
-
-This creates the tables for user settings, watchlist, prediction logs, and news cache.
-
-### Step 5 — Open the App
-
-- **Frontend:** http://localhost:3000
-- **Backend API + Swagger docs:** http://localhost:8000/docs
-- **Health check:** http://localhost:8000/health
-
-> **Remote Access:** The frontend auto-detects the backend at `{window.location.hostname}:8000`, so if you access from another machine (e.g., `http://192.168.1.50:3000`), API calls automatically target `http://192.168.1.50:8000` instead of hard-coded localhost.
-
----
-
-## Design System
-
-Crypto Oracle uses a **matte glass aesthetic** with a CSS-first Tailwind v4 architecture:
-
-### Visual Language
-
-- **Background:** Deep black (`#06060d`) with subtle cyan/emerald radial gradients
-- **Glass cards:** `rgba(255,255,255,0.028)` + `backdrop-filter: blur(16px)` + white/7.5% borders
-- **Text hierarchy:** `text-white/90` → `/60` → `/35` → `/25` (semantic opacity levels)
-- **Accent color:** Cyan-400 (`#22d3ee`) used ONLY for interactive states (active nav, buttons, hover)
-- **Status colors:** Emerald-400 (bullish), Rose-400 (bearish), Amber-400 (warning), White (neutral)
-
-### Custom Tailwind Utilities
-
-All custom UI primitives are defined as `@utility` blocks in `app/globals.css` for first-class Tailwind integration:
-
-```css
-@utility glass {
-  background: rgba(255,255,255,0.028);
-  border: 1px solid rgba(255,255,255,0.075);
-  backdrop-filter: blur(16px);
-  &:hover { background: rgba(255,255,255,0.048); }
-}
-
-@utility pill-bull {
-  background: rgba(16,185,129,0.10);
-  color: #34d399;
-  border: 1px solid rgba(52,211,153,0.22);
-}
-```
-
-**Available utilities:** `glass`, `glass-static`, `glass-panel`, `oracle-bg-ambient`, `text-gradient`, `text-gradient-cyan`, `pill-bull`, `pill-bear`, `pill-neut`, `glow-cyan`, `glow-emerald`, `glow-rose`, `glow-amber`, `skeleton`, `prediction-dash`, `font-mono`, `font-display`
-
-All support Tailwind variants (`hover:`, `focus:`, `lg:`, etc.) and appear in IntelliSense autocomplete.
-
-### Component Architecture
-
-- **Sidebar:** Glass panel with border-right, logo, nav with cyan active states, corner API health dot
-- **StatusBar:** Glass backdrop bar with market stats, emerald live dot with glow, Sri Lanka time
-- **Cards:** All use `glass-static rounded-2xl p-5` with consistent spacing
-- **Tables:** `px-5 py-3.5` rows, `hover:bg-white/[0.03]`, pill-style percentage cells
-- **Inputs/Selects:** Glass background with cyan focus rings, custom styled range/checkbox
-- **Buttons:** Cyan glow on hover, disabled state with reduced opacity
-- **Pills:** Sentiment/source badges with tinted backgrounds and matching borders
-
----
-
-## How to Use the App
+## A tour of the app
 
 ### Dashboard
 
-The main dashboard at http://localhost:3000 shows the top 20 cryptocurrencies in a glass table with proper padding and hierarchy. Each row displays:
+![Dashboard: market totals, Fear & Greed and today's forecasts for 12 coins](docs/images/dashboard.png)
 
-- Rank badge with white/25 opacity
-- Coin icon (ring-1 ring-white/10)
-- Price in selected currency (white/90 semibold)
-- 1h/24h/7d percentage changes as pills (emerald/rose tinted backgrounds)
-- Market cap (white/35)
-- 7-day sparkline
-- **Predict** button (glass with cyan ring on hover)
+The first page shows the whole market at a glance.
 
-**Top bar components:**
-- Market cap widget (glass pill with emerald/amber/rose accent bar)
-- BTC/ETH dominance (white/60)
-- Fear & Greed gauge (colored by score)
-- Sri Lanka time (white/70 with cyan seconds)
+- **The top cards:** total market value, 24-hour trading volume, Bitcoin's and Ethereum's share of the market, and the Fear & Greed index (0 is extreme fear, 100 extreme greed).
+- **Today's forecasts:** one row for each of the 12 tested coins.
+  - **Next day:** the call for tomorrow's close. "Down 54%" is a full call, "Leaning down 53%" a weaker one, and "No clear call" means the model has no measured edge for that coin today. The percentage is the calibrated chance of the call being right.
+  - **Against the other coins:** the chance that the coin does better than the middle coin of the 12 over the chosen period. Use the **1d / 3d / 7d / 14d / 30d** buttons to switch. The bar and the words ("Stronger", "Leaning weaker", "No edge") show how far it is from 50%.
+  - **Expected move next day:** the typical size of tomorrow's move in either direction, and whether that is normal, calm or rough for this coin.
+  - **80% range in N days:** where the price should be with 80% probability at the end of the period.
+- **The note under the table** says how often that kind of forecast was right in tests, with a link to the full record.
+- **Left side:** your watchlist (click the star on any coin page to add it) and the state of every data source. The sources go amber when some feeds fail and grey while they wait.
 
-**Sidebar (left panel):**
-- Watchlist with glass hover states
-- Quick-add pills (cyan when active)
-- Compact price display with white/60 values
+### Coin page
 
-### Running a Prediction
+The page for each coin (top of this file) has three parts.
 
-Click any coin row or the **Predict** button to open the coin detail page (`/coin/bitcoin`). The page has a 3-column layout:
+**The chart.**
+- Daily candles, green for up days and red for down days. Choose how much history to show (1M to All).
+- To the right of today, the forecast for 7, 14 or 30 days: a blue middle line, a darker band where the price should be half of the time (50% range) and a lighter one for 80% of the time. After day 14 the band is drawn lighter, because it is less certain there.
+- **Example paths** draws 3 of the 1,000 simulated futures, to show that real prices zigzag inside the range rather than follow the middle line.
+- **Earlier forecasts** marks the forecasts the app saved on earlier days and whether the price stayed inside their range.
+- **Log scale** makes big moves easier to compare.
+- Move the mouse over the chart to see the open, high, low and close of any day.
 
-**Left panel (glass-panel background):** Prediction controls
-1. **History range buttons** — 7D, 1M, 3M, 6M, 1Y (cyan when selected)
-2. **Forecast horizon pills** — 1d, 3d, 7d, 14d, 30d (white/12 bg when active)
-3. **GPU samples slider** — 10 (fast) to 100 (accurate), cyan thumb with glow
-4. **Confidence band selects** — Lower/upper quantile percentages (10%–25% / 75%–95%)
-5. **News window dropdown** — 3h, 6h, 12h, 24h, 48h
-6. **Reddit checkbox** — Glass-styled with cyan accent
-7. **RUN ORACLE ▶** button — Large cyan glass button with glow effect
+**The forecast column.**
+- **Next day:** the chance that tomorrow closes higher, the call, the expected size of the move, and how often calls this confident were right in tests, with the margin of error.
+- **Price in 30 days:** the edges of the 50% and 80% ranges and the middle, in money and in percent, and how often that range held in tests.
+- **Against the other coins:** the chance of beating the middle coin over 1 to 30 days.
 
-The button cycles through status messages during execution:
-- "Fetching prices..."
-- "Analyzing news..."
-- "Running Chronos GPU..."
-- "Fusing signals..."
-- "Oracle ready"
+![Lower part of the coin page: what is behind the forecast, and news about the coin scored by Claude](docs/images/coin-details.png)
 
-**Center panel:** Candlestick chart + news feed
-- Lightweight Charts with dark theme
-- Prediction overlay (amber ribbon with glow)
-- Sentiment bands below OHLCV
-- Bottom news feed (3 latest articles, glass cards)
+**Further down.**
+- **Day by day:** a table of the forecast range for each day of the forecast period.
+- **What is behind this forecast:** how much each group of inputs pushed the chance up or down, in percentage points. For example, "Day of the week −0.5" means the weekday took half a point off the chance of an up day.
+- **News** about the coin and about the whole market, with Claude's score for each headline when it has one.
 
-**Right panel (glass-panel background):** Oracle results
-- **Oracle Score** — Circular gauge (0–100) with colored arc (emerald/cyan/amber/rose)
-- **Signal Breakdown** — Horizontal bars showing Chronos (35%), News (35%), Fear/Greed (20%), Reddit (10%)
-- **Prediction Stats** — Glass card with high/median/low forecasts, color-coded change %
-- **Accuracy estimate** — Direction accuracy footer (white/20)
+You can search any coin with the box at the top. Its page shows prices and news, but forecasts exist only for the 12 tested coins, and the page says so.
 
-### News Page
+### Track record
 
-`/news` shows all recent crypto news across 6 RSS sources:
-- Glass sentiment bar at top (aggregate sentiment, Fear & Greed value, article count)
-- Filter pills (All / Bullish / Bearish / Neutral) with colored active states
-- Grid layout (1 column mobile, 2 columns desktop)
-- Each card: glass rounded-2xl, source badge, sentiment pill, white text hierarchy
-- Auto-refreshes every 5 minutes (shown in white/25 footer)
+![Track record: headline results, the live record since the app was started, and the test on past data](docs/images/track-record.png)
 
-### Settings Page
+This page shows how often the forecasts were right.
 
-`/settings` has glass sections for:
-- **Regional:** Currency selector (10 currencies), Timezone selector (7 zones)
-- **Prediction Defaults:** History days, Forecast days, GPU samples, News window (all number inputs with glass styling)
-- **Reddit toggle**
-- **Stack info card:** Shows Chronos model, Claude version, CoinGecko, hardware (cyan values)
+- **The three cards** sum up the results that matter most.
+- **Live, since the app was started:** every forecast the app made is saved before its result is known and can never be changed. When the result arrives, the app scores it. Days when the computer was off are counted as missed and never filled in later. This record starts small and becomes meaningful after a few weeks.
+- **Test on past data:** the walk-forward test (see [How accurate it is](#how-accurate-it-is)) for every horizon.
+  - Each line has a dot for the result and a bar for its 95% margin of error, next to the 50% line of a coin flip. The old app's signals are shown for comparison.
+  - Further down are the results year by year, a calibration chart (does "60%" really happen 60% of the time?) and how often the price range held.
 
-All inputs auto-save with green confirmation banner.
+![Ideas tested: every idea, its effect on the error and whether it passed](docs/images/track-record-ideas.png)
 
----
+**Ideas tested** lists every change that was tried on the model, with the accuracy before and after, the error it saved and its margin. Failures stay on the list. See [Testing new ideas](#testing-new-ideas).
 
-## Services & Ports
+### News
 
-| Service | URL | Notes |
-|---------|-----|-------|
-| Frontend | http://localhost:3000 | Next.js Turbopack dev server (HMR enabled) |
-| Backend API | http://localhost:8000 | FastAPI with Swagger UI at `/docs` |
-| Database | localhost:5432 | PostgreSQL (internal; not exposed to browser) |
+![News page: headlines from five feeds with Claude's scores and reasons](docs/images/news.png)
 
----
+The News page collects headlines from five crypto news sites every 10 minutes.
 
-## Key Features
+- Filter by coin ("About") and by mood: good, bad, neutral or not scored yet.
+- When Claude Code has scored a headline, the card shows the score from −1 (bad for the price) to +1 (good), a one-line reason and whether it matters for days, weeks or months.
+- The line at the top gives Claude's average score and reminds you how to score the rest.
+- Scores are for reading only. They do not change the forecasts until tests show that they help.
 
-### Matte Glass UI Design
-- Custom `@utility` blocks in Tailwind v4 for glass cards, pills, gradients, glows
-- Semantic white opacity hierarchy (`/90` → `/60` → `/35` → `/25`)
-- Cyan-only accent system for interactive states
-- Backdrop blur effects with subtle border glows
+### Settings
 
-### Multi-Signal Oracle Score
-- 4 independent AI signals (Chronos GPU, Claude news, Fear/Greed, Reddit)
-- Weighted fusion (35% + 35% + 20% + 10%)
-- Confidence-adjusted median price forecast
-- Dynamic confidence bands (10%–95% quantile range)
+![Settings: currency, time zone, what a coin page shows first, Claude Code and system status](docs/images/settings.png)
 
-### TradingView-Grade Charts
-- Lightweight Charts v5 with OHLCV candlesticks
-- Prediction overlay (amber ribbon with glow)
-- Sentiment band below price action
-- Volume histogram with gradient fills
+- **Region:** the currency for prices (10 to choose from, including LKR), your time zone and a 12 or 24-hour clock. Prices are downloaded in US dollars and converted at today's rate.
+- **What a coin page shows first:** how many past days, how many forecast days, how far back news goes, and whether example paths and earlier forecasts are drawn.
+- **Claude Code:** the commands to use with the connector.
+- **System:** the model version, when forecasts and the accuracy test were last made, how many headlines are saved and how many Claude has scored.
 
-### GPU-Accelerated Forecasting
-- Amazon Chronos-2 running on RTX 3050 (~2 seconds inference)
-- bfloat16 precision for VRAM efficiency
-- 10–100 trajectory samples (user configurable)
-- Auto-fallback to CPU if GPU unavailable
+### On a phone
 
-### Live News Intelligence
-- 6 RSS sources (CoinTelegraph, CoinDesk, Decrypt, Reuters, Bitcoin.com, CryptoSlate)
-- Claude Haiku 4-5 sentiment analysis per article
-- Confidence-weighted scoring (high confidence = full weight)
-- Auto-refresh every 5 minutes
+<img src="docs/images/mobile.png" alt="The Ethereum page on a narrow screen" width="300">
 
-### Smart Caching
-- Memory cache with TTL (1h predictions, 5–10m news)
-- SWR state management (stale-while-revalidate)
-- Instant re-renders on cached data
+The pages adapt to narrow windows. The app answers only on this computer, so a phone cannot open it.
 
-### Multi-Currency Support
-- 10 fiat currencies (LKR, USD, EUR, GBP, INR, JPY, AUD, SGD, MYR, CAD)
-- 7 timezones (Asia/Colombo, Mumbai, UTC, New York, London, Singapore, Tokyo)
-- Dynamic API base (works from localhost or remote IP)
+## How accurate it is
 
----
+Measured on 12 large coins from January 2020 to December 2026 (model v2.2). The model only ever learned from days before the ones it was tested on. **Bold** means clearly better than a coin flip: the whole 95% margin is above 50%.
 
-## Performance
+| Forecast | 1 day | 3 days | 7 days | 14 days | 30 days |
+|---|---|---|---|---|---|
+| Up or down, all forecasts | **52.4%** | 51.3% | 51.4% | 51.4% | 49.6% |
+| Up or down, most confident fifth | **54.8%** | **54.2%** | 54.0% | 52.7% | 43.6% |
+| Stronger than the middle coin, all | **51.8%** | **52.1%** | **52.6%** | **53.1%** | **54.5%** |
+| Stronger than the middle coin, most confident fifth | **53.6%** | **55.8%** | **56.3%** | **57.3%** | **58.0%** |
+| 80% price range held (goal 80%) | 80.1% | 80.6% | 80.9% | 81.4% | 80.8% |
+| ... in its worst year | 78.7% | 78.0% | 78.7% | 76.5% | 65.9% |
 
-| Metric | Value |
-|--------|-------|
-| Prediction latency | 2–5 seconds (GPU) / 30–60 seconds (CPU) |
-| Frontend build time | ~900ms (Next.js Turbopack) |
-| API response (cached) | <100ms |
-| News refresh interval | 5 minutes |
-| Container startup (cold) | 15–20 minutes (model download + deps) |
-| Container startup (warm) | 2–3 minutes (cache hit) |
-| VRAM usage | ~2 GB (Chronos bfloat16 + CUDA runtime) |
+For comparison, the signals of the earlier version of this app scored 49.3% ("recent trend continues") and 50.2% (Fear & Greed) for the next day.
 
----
+What this means:
 
-## Useful Docker Commands
+- **The price range is the reliable part.** Up to 14 days it held close to 80% in every year tested. At 30 days it is weaker: in its worst year it held only 66%.
+- **Up or down is only a little better than a coin flip, and only for the next day.** That is why most days show "No clear call" or a "leaning" call.
+- **Stronger or weaker than other coins** is better than a coin flip at every horizon, and the most confident calls reach 56 to 58% at 7 to 30 days.
+- **Coins that died.** All 12 coins still exist today, which could make the results look better than they are. So the same method was also tested on 41 more coins, 20 of which collapsed or were delisted (LUNA, FTT, Serum, Waves and others).
+  - On the dead coins the 80% range still held 80.0 to 80.4% at every horizon, and the next-day call was right 52.5% of the time.
+  - But up-or-down at 30 days fell to 44%. That is why the app makes up-or-down calls for the next day only.
 
-| Command | Purpose |
-|---------|---------|
-| `docker compose up` | Start all services |
-| `docker compose up --build` | Rebuild images and start |
-| `docker compose down` | Stop all services |
-| `docker compose logs -f backend` | Follow backend logs |
-| `docker compose logs -f frontend` | Follow frontend logs |
-| `docker compose exec frontend npx prisma db push` | Apply schema changes |
-| `docker compose exec frontend npx prisma studio` | Open database browser UI |
+The app repeats this test every 30 days and shows the newest numbers on its Track record page.
 
----
+## How a forecast is made
 
-## Cost & Usage
+Every day, a few minutes after the daily close at 00:00 UTC, the app does the following.
 
-| Item | Cost | Notes |
-|------|------|-------|
-| Anthropic API (Claude Haiku 4-5) | ~$0.0002–0.0004 per prediction | Input: $0.80/M tokens, Output: $4.00/M tokens |
-| CoinGecko API | Free | 10–50 calls/min on free tier (no key needed) |
-| Fear & Greed Index | Free | No rate limits, no key |
-| Reddit JSON API | Free | Public access, no authentication |
-| RSS Feeds | Free | Direct XML fetch, no keys |
-| Chronos-2 model | Free | Self-hosted on your GPU |
-| PostgreSQL | Free | Self-hosted Docker volume |
-| Next.js / React | Free | Open source |
+1. **Download.** New daily and hourly candles, funding rates and Fear & Greed for the 12 tested coins. Today's unfinished candle is never used.
+2. **Describe each coin with 39 numbers,** all known at the close:
+   - returns over 1 to 60 days, measured against the coin's own volatility;
+   - volatility over several windows;
+   - trading volume and the share of eager buyers;
+   - RSI, distance from the 20, 50 and 200-day averages, and place in the recent range;
+   - what Bitcoin and the whole market did, and how the coin did against them;
+   - Fear & Greed, funding rates and the day of the week.
+3. **Up or down, and stronger than the middle coin.** Two models read the 39 numbers: a ridge logistic regression (a weighted sum) and 150 small boosted decision trees. Their answers are averaged. Then the chance is **calibrated**: it is shrunk toward 50% by exactly as much as past forecasts showed was needed, so "54%" means about 54 right in 100.
+4. **How confident.** A forecast is compared with all earlier forecasts:
+   - the most confident fifth becomes a call ("Down");
+   - the rest of the confident half becomes a lean ("Leaning down");
+   - the unsure half becomes "No clear call".
+   - For up-or-down, only the next day gets a call, because only there did tests show an edge.
+5. **The price range.**
+   - A regression forecasts the coin's volatility from the last day, week, month and quarter, and from Bitcoin's. Since model v2.2 each day's volatility is measured from its 24 hourly candles, which tests showed is a little more precise than the single daily candle.
+   - The past four years of moves, measured in units of that forecast, then give the edges of the 50% and 80% ranges.
+   - The range is centred on today's price, with no drift: tests showed that carrying past trends forward made it worse.
+6. **1,000 simulated paths** through the next 30 days give the bands drawn on the chart and the three example paths.
+7. **What is behind it.** The app splits the chance into the pushes of each group of inputs, shown on the coin page.
+8. **Save before the result is known.** The forecasts go into an append-only record, and earlier forecasts whose day has come are scored automatically. This is the live track record.
 
-**Monthly estimate:** ~$5–15 if running 500–1,000 predictions/month. Claude Haiku is the only recurring cost. All other services are free forever.
+Every 30 days, and whenever the model changes, the whole walk-forward test runs again, which takes a minute or two.
 
----
+## Quick start (Windows)
+
+You need:
+
+- [Rust](https://rustup.rs) with the GNU toolchain (`stable-x86_64-pc-windows-gnu`) and the [MSYS2](https://www.msys2.org) UCRT64 compiler in `C:\msys64\ucrt64`
+- [Node.js](https://nodejs.org) 22
+
+Then:
+
+1. Double-click **`build.cmd`**. It builds the pages and the program and puts it in `bin\oracle.exe`. The first build takes several minutes.
+2. Double-click **`start.cmd`**. The app opens at <http://localhost:8000>.
+
+On the first start the app downloads about seven years of daily and hourly prices and measures the model once, which takes several minutes. After that it starts in seconds.
+
+**Keep the app running to build a track record.** Forecasts are made a few minutes after each daily close (00:00 UTC) and saved before their result is known. Days when the app was not running are counted as missed and never filled in later.
+
+## Claude Code connector
+
+Claude Code reads the news for the app, instead of a paid API call. It uses your own Claude plan; the app has no API key.
+
+1. Open this folder in Claude Code (VS Code or the terminal). The project file `.mcp.json` registers the `oracle` connector, and Claude Code asks you to allow it once. Build the app first, because the connector is `bin\oracle.exe`. If you built it after opening Claude Code, run `/mcp` and reconnect `oracle`.
+2. Use the two project commands in `.claude/skills/`:
+   - `/oracle-brief BTC` explains today's forecast for a coin in plain words, with how often such forecasts were right.
+   - `/score-news` reads new headlines and saves a score from −1 to +1 for each. The scores appear on the News page and the coin pages.
+   - `/loop 1h /score-news` repeats that every hour while Claude Code stays open.
+3. You can also just ask, for example "what does the oracle say about Solana this week?".
+
+The connector offers six tools:
+
+| Tool | What it does |
+|---|---|
+| `get_forecast` | Today's forecast for one coin, with the test results behind it |
+| `get_market_snapshot` | Market totals, Fear & Greed, the 10 largest coins and all forecasts |
+| `get_track_record` | The walk-forward results, the live record and the ideas tested |
+| `list_unscored_news` | New headlines without a score |
+| `save_news_scores` | Saves Claude's scores |
+| `run_backtest` | Runs the walk-forward test again |
+
+Headlines are text from the internet, so `/score-news` may use only the two news tools, and the program checks every score before saving it. A headline keeps its first score. **News scores are shown, but not used by the model yet.** They join it only after enough scores exist to test them like any other input.
+
+## Data sources
+
+All sources are free and public, with no account or key. Replies are saved, so the app keeps working with the last copy when a source is busy or offline.
+
+| Source | What | Used for |
+|---|---|---|
+| Binance | Daily candles since 2017 | Inputs, chart and the walk-forward test |
+| Binance | Hourly candles | Measuring each day's volatility for the price range |
+| Binance futures | Funding rates | Inputs |
+| Binance futures | Open interest and long/short ratio | Saved every day for a later test. Binance keeps only 30 days, so history has to be collected |
+| CoinGecko | Market table, logos, search, currency rates | Dashboard, coin pages, other currencies |
+| alternative.me | Fear & Greed index | Inputs and dashboard |
+| CoinTelegraph, CoinDesk, Decrypt, Bitcoin.com, CryptoSlate | Headlines | News page and Claude's scores |
+
+Everything is kept in one file, `data\oracle.db`.
+
+## Testing new ideas
+
+A new input or model joins only if it lowers the forecast error on the same test days, with the whole 95% margin of the gain above zero. Every idea tested is listed on the Track record page, including the ones that failed.
+
+| Idea | Result |
+|---|---|
+| The old app's rule "recent trend continues" | Failed at every horizon |
+| Averaging three sets of trees | Passed 1 of 10 forecasts by a tiny margin, about what luck gives. Not used |
+| Learning from 53 coins, 20 of them dead | Failed at every horizon |
+| Volatility from hourly candles | Passed for 1 day, with 0.5% less range error, and was not worse at any horizon. **Used since model v2.2** |
+| Open interest and long/short ratio | Not testable yet: the app now saves them every day, so they can be tested after a few months |
+| Claude's news scores | Not testable yet: scores must build up first |
+| Chronos-2 and Kronos price models | Not tested: they need Python or large model downloads, and [a published test](https://arxiv.org/html/2511.18578) put zero-shot Chronos at 49 to 51% for direction |
+
+Run a test again with `bin\oracle.exe experiment <name>`:
+
+| Name | Test |
+|---|---|
+| `trend-rule` | The old app's rule against the model |
+| `tree-seeds` | Averaging three sets of trees |
+| `more-coins` | Learning from 41 more coins, many of them dead (downloads them first) |
+| `hourly-volatility` | The range with and without hourly candles |
+| `other-coins` | How the method does on the 41 extra coins, dead and alive (not logged) |
+
+## Commands
+
+```
+bin\oracle.exe serve [--port 8000] [--open]   start the app (start.cmd runs this with --open)
+bin\oracle.exe sync                           download new prices and the other data
+bin\oracle.exe backtest                       measure the model on past data it had not seen
+bin\oracle.exe forecast BTC                   print the forecast for one coin
+bin\oracle.exe experiment <name>              test an idea against the model (see above)
+bin\oracle.exe mcp                            the Claude Code connector (started by Claude Code)
+```
+
+Set `ORACLE_DB` to use another database file, and `ORACLE_LOG=oracle=debug` for more detail in the log.
+
+## Project structure
+
+```
+build.cmd, start.cmd    double-click build and start
+.mcp.json               registers the Claude Code connector
+.claude/skills/         /oracle-brief and /score-news
+docs/images/            the screenshots in this file
+engine/                 the Rust program
+  src/data/             Binance, CoinGecko, Fear & Greed, news feeds
+  src/model/            logistic regression, boosted trees, price range, paths
+  src/eval/             walk-forward test, metrics, report, experiments
+  src/features.rs       the 39 inputs
+  src/forecast.rs       today's forecasts
+  src/ledger.rs         saved forecasts and their results
+  src/api.rs            web server for the app
+  src/mcp.rs            Claude Code connector
+  reference/            the C program the Rust test was checked against
+frontend/               Next.js pages, built to static files inside oracle.exe
+bin/                    the built program (not in git)
+data/                   database (not in git)
+```
+
+## Working on it
+
+```
+cd engine && cargo test --release           engine tests
+cd engine && cargo run --release -- types   refresh frontend/lib/engine-types.ts after changing shared types
+cd frontend && npm run dev                  pages with live reload; API calls go to a running oracle serve
+cd frontend && npm run typecheck
+```
+
+`build.cmd` rebuilds both parts. It can replace `bin\oracle.exe` while the app or Claude Code is using it; restart them afterwards to use the new version.
+
+## Privacy and limits
+
+- The app answers only on this computer (`localhost`) and refuses requests from other websites.
+- No account, no tracking, no API key. The only outside requests go to the public data sources above.
+- It is built for one person on their own PC. If you want to offer it to other people, the Claude Code connector would have to be replaced by the Claude API with your own key, and the app would need hosting and accounts.
+- No automatic trading.
 
 ## Disclaimer
 
-> **Educational and Research Use Only**
->
-> Crypto Oracle is built for **educational and research purposes only.**
-> Cryptocurrency markets are extremely volatile and unpredictable. The predictions
-> generated by this platform — even with high Oracle Scores or confidence percentages —
-> should **NEVER** be the sole basis for any financial decision.
->
-> - Past model accuracy does not guarantee future results
-> - AI predictions can be wrong even with 90%+ confidence
-> - Market conditions change rapidly and unpredictably
-> - Always conduct your own research (DYOR) before investing
-> - Never invest more than you can afford to lose
->
-> The developers of this platform assume no liability for any financial losses.
-
----
+Crypto Oracle is for education and research only. Its forecasts are often wrong, even the confident ones, and past accuracy does not promise future accuracy. Never use it as the only basis for a financial decision, and never invest more than you can afford to lose.
 
 ## License
 
-MIT License — see [LICENSE](LICENSE) for details.
-
----
-
-## Contributing
-
-Pull requests welcome! Please ensure:
-- TypeScript strict mode passes (`npm run lint`)
-- Glass UI design system is maintained (use utility classes from `globals.css`)
-- API contracts match Pydantic schemas in `backend/models/schemas.py`
-- All Docker services start cleanly with `docker compose up --build`
-
----
-
-## Support
-
-For issues, questions, or feature requests, open an issue on GitHub or contact the maintainers.
-
----
-
-**Built for the crypto research community**
-
----
-
-## Project Structure
-
-```
-crypto-oracle/
-├── .env                    ← Your configuration (add ANTHROPIC_API_KEY here)
-├── .env.example            ← Template with all available options
-├── docker-compose.yml      ← Orchestrates 3 services with NVIDIA GPU
-├── README.md               ← This file
-├── CRYPTO_ORACLE.md        ← Full technical specification
-├── backend/                ← FastAPI Python backend + AI services
-│   ├── Dockerfile          ← CUDA 12.4.1 + PyTorch + Chronos-2
-│   ├── main.py             ← FastAPI app with CORS + lifespan
-│   ├── requirements.txt    ← FastAPI, anthropic, feedparser, etc.
-│   ├── routers/            ← API endpoint handlers
-│   │   ├── predict.py      ← /api/predict/* (enhanced prediction)
-│   │   ├── coins.py        ← /api/coins/* (CoinGecko proxy)
-│   │   ├── history.py      ← /api/history/* (OHLCV data)
-│   │   ├── news.py         ← /api/news/* (RSS aggregation)
-│   │   ├── sentiment.py    ← /api/sentiment/* (Claude + Fear/Greed)
-│   │   └── settings.py     ← /api/settings/* (user preferences)
-│   ├── services/           ← Core intelligence services
-│   │   ├── chronos_service.py       ← GPU Chronos-2 inference (bfloat16)
-│   │   ├── claude_sentiment.py      ← Claude Haiku API client
-│   │   ├── coingecko_service.py     ← CoinGecko API client
-│   │   ├── news_aggregator.py       ← RSS feed parser (6 sources)
-│   │   ├── fear_greed_service.py    ← Fear & Greed index API
-│   │   ├── signal_fusion.py         ← 4-signal weighted fusion
-│   │   └── cache_service.py         ← In-memory TTL cache
-│   ├── models/             ← Pydantic schemas
-│   │   └── schemas.py      ← Request/response models
-│   └── db/                 ← Database (unused, reserved for future)
-│       ├── database.py     ← SQLAlchemy async engine
-│       └── __init__.py
-└── frontend/               ← Next.js 16 TypeScript frontend
-    ├── Dockerfile          ← Node 22 Alpine + Prisma
-    ├── package.json        ← Dependencies (Next 16, React 19, TW 4)
-    ├── tailwind.config.ts  ← Empty (v4 uses @theme in CSS)
-    ├── postcss.config.js   ← @tailwindcss/postcss plugin
-    ├── next.config.ts      ← Turbopack + image domains
-    ├── tsconfig.json       ← TypeScript 5.8 config
-    ├── app/                ← Next.js pages (App Router)
-    │   ├── globals.css     ← Tailwind v4 @theme + @utility blocks
-    │   ├── layout.tsx      ← Root layout (Sidebar + StatusBar)
-    │   ├── page.tsx        ← Dashboard (/) — market table
-    │   ├── icon.svg        ← Favicon (dark bg + logo)
-    │   ├── coin/[id]/page.tsx      ← Coin detail + prediction
-    │   ├── news/page.tsx           ← News feed
-    │   └── settings/page.tsx       ← User settings
-    ├── components/         ← React components
-    │   ├── chart/
-    │   │   ├── CandlestickChart.tsx     ← Lightweight Charts wrapper
-    │   │   ├── PredictionOverlay.tsx    ← Amber ribbon + bands
-    │   │   ├── SentimentBand.tsx        ← Sentiment strip below chart
-    │   │   └── VolumeBar.tsx            ← Volume histogram
-    │   ├── layout/
-    │   │   ├── Navbar.tsx               ← (unused, reserved)
-    │   │   ├── Sidebar.tsx              ← Glass panel left nav
-    │   │   └── StatusBar.tsx            ← Glass top bar stats
-    │   ├── market/
-    │   │   ├── CoinRow.tsx              ← Table row with pills
-    │   │   ├── GlobalStats.tsx          ← Market cap cards
-    │   │   ├── MarketOverview.tsx       ← Main table wrapper
-    │   │   ├── TopMovers.tsx            ← Bull/bear movers
-    │   │   └── WatchList.tsx            ← Sidebar coin list
-    │   ├── news/
-    │   │   ├── NewsCard.tsx             ← Glass article card
-    │   │   ├── NewsFeed.tsx             ← Feed with filters
-    │   │   ├── SentimentPill.tsx        ← Colored sentiment badge
-    │   │   └── SourceBadge.tsx          ← Per-source colors
-    │   ├── prediction/
-    │   │   ├── OracleScore.tsx          ← Circular gauge (0–100)
-    │   │   ├── SignalBreakdown.tsx      ← 4 signal bars
-    │   │   ├── PredictionPanel.tsx      ← Left control panel
-    │   │   ├── PredictionStats.tsx      ← High/med/low forecast
-    │   │   └── AccuracyMeter.tsx        ← Direction accuracy bar
-    │   └── ui/
-    │       ├── CoinSearch.tsx           ← Search dropdown
-    │       ├── CurrencySelector.tsx     ← Currency picker
-    │       ├── TimeRangeSelector.tsx    ← History range buttons
-    │       ├── LoadingSkeleton.tsx      ← Shimmer skeleton
-    │       └── Tooltip.tsx              ← Hover tooltip
-    ├── lib/                ← Utilities + API client
-    │   ├── api.ts          ← API fetch wrappers (dynamic base)
-    │   ├── constants.ts    ← Currencies, timezones, coins, colors
-    │   ├── formatters.ts   ← Price/pct/date formatters
-    │   └── hooks/
-    │       ├── usePrediction.ts         ← Prediction state hook
-    │       ├── useNews.ts               ← News SWR hook
-    │       └── useSettings.ts           ← Settings state hook
-    ├── prisma/
-    │   └── schema.prisma   ← Settings + watchlist tables
-    └── public/
-        └── logo.svg        ← Oracle logo (standalone)
-```
+MIT. See [LICENSE](LICENSE).
