@@ -10,6 +10,8 @@ import { useApi } from "@/lib/hooks/useApi";
 
 const NAV_LINKS = [
   { href: "/",             label: "Dashboard",    icon: "◈" },
+  { href: "/signals",      label: "Signals",      icon: "✦" },
+  { href: "/reports",      label: "Reports",      icon: "▤" },
   { href: "/track-record", label: "Track record", icon: "◉" },
   { href: "/news",         label: "News",         icon: "◎" },
   { href: "/settings",     label: "Settings",     icon: "◇" },

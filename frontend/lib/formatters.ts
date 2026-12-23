@@ -52,6 +52,11 @@ export function formatShare(value: number, digits = 1): string {
   return `${(value * 100).toFixed(digits)}%`;
 }
 
+/** A chance in whole percent, with "<1%" for tiny ones instead of a misleading "0%". */
+export function formatChance(value: number): string {
+  return value < 0.01 ? "<1%" : formatShare(value, 0);
+}
+
 /** A UTC calendar day such as "2026-12-15", shown as "15 Dec 2026". */
 export function formatDay(day: string, withYear = true): string {
   return new Date(`${day}T00:00:00Z`).toLocaleDateString("en-GB", {

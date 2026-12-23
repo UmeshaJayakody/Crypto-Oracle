@@ -5,7 +5,9 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { CandlestickChart, ChartLegend } from "@/components/chart/CandlestickChart";
 import { NewsFeed } from "@/components/news/NewsFeed";
+import { BigMovePanel } from "@/components/prediction/BigMovePanel";
 import { DayTable } from "@/components/prediction/DayTable";
+import { HowToRead } from "@/components/ui/HowToRead";
 import { OracleScore } from "@/components/prediction/OracleScore";
 import { PredictionPanel, type ChartChoices } from "@/components/prediction/PredictionPanel";
 import { PredictionStats } from "@/components/prediction/PredictionStats";
@@ -79,6 +81,27 @@ function Coin({ id, settings }: { id: string; settings: Settings }) {
       <title>{`${title} | Crypto Oracle`}</title>
       <Header id={id} title={title} info={info} price={price} ticker={info?.symbol ?? forecast?.ticker} />
       {infoError && !info && <Notice bad>{infoError.message}</Notice>}
+      {forecast && (
+        <HowToRead id="coin" title="How to read this page">
+          <li>
+            <b>The chart</b> shows past daily prices, then the forecast: the blue line is the middle, the darker band
+            is where the price should be half the time, the lighter band 8 times out of 10. The bands widen because the
+            future gets less certain. The thin lines are example paths, to show how bumpy a real path is.
+          </li>
+          <li>
+            <b>Tomorrow</b> says whether a higher or a lower close is more likely, and how often calls like it were
+            right. It is only a little better than a coin flip, so the app makes a call only when it was confident
+            enough to beat one in tests.
+          </li>
+          <li>
+            <b>Price in N days</b> lists the same bands as numbers. <b>Big moves</b> gives the chance of a large move
+            either way. Both were measured to hold as often as they say.
+          </li>
+          <li>
+            <b>Against the other coins</b> is the chance of doing better than the middle one of the 12 tested coins.
+          </li>
+        </HowToRead>
+      )}
 
       {/* On a narrow screen: chart, forecast, then news. On a wide one the forecast stands beside the other two. */}
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px] xl:grid-rows-[auto_1fr]">
@@ -132,7 +155,8 @@ function Coin({ id, settings }: { id: string; settings: Settings }) {
             <>
               <OracleScore forecast={forecast} />
               <PredictionStats forecast={forecast} currency={made.currency} days={view.days} record={record} />
-              <StrengthPanel forecast={forecast} />
+              <BigMovePanel forecast={forecast} record={record} />
+              <StrengthPanel forecast={forecast} record={record} />
               <SignalBreakdown forecast={forecast} />
               <p className="px-1 text-xs leading-relaxed text-oracle-muted">
                 A research tool, not financial advice. Made from prices up to the close of {formatDay(forecast.as_of)} (UTC).

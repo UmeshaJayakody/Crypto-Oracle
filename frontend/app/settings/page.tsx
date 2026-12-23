@@ -52,6 +52,25 @@ export default function SettingsPage() {
         </p>
       </Card>
 
+      <Card title="Trading">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Amount
+            label={`Account size (${settings.currency.toUpperCase()})`}
+            value={settings.account_size}
+            onSave={(account_size) => change({ account_size })}
+          />
+          <Pick
+            label="Risk per trade" value={String(settings.risk_pct)}
+            onChange={(v) => change({ risk_pct: Number(v) })}
+            options={[["0.25", "0.25% of the account"], ["0.5", "0.5% of the account"], ["1", "1% of the account (a common choice)"], ["2", "2% of the account"], ["3", "3% of the account"]]}
+          />
+        </div>
+        <p className="mt-3 text-xs text-oracle-muted">
+          Sets the position size of each trade plan, so that hitting its stop loses this share of the account, and the
+          account results in the reports. It stays on this computer.
+        </p>
+      </Card>
+
       <Card title="What a coin page shows first">
         <div className="grid gap-4 sm:grid-cols-3">
           <Pick
@@ -148,6 +167,30 @@ function Pick({ label, value, options, onChange }: {
         {!known && <option value={value}>{value}</option>}
         {options.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
       </select>
+    </label>
+  );
+}
+
+/** A money amount, saved when the field is left or Enter is pressed. */
+function Amount({ label, value, onSave }: { label: string; value: number; onSave: (value: number) => void }) {
+  const [text, setText] = useState(String(value));
+  const commit = () => {
+    const n = Number(text.replace(/,/g, ""));
+    if (Number.isFinite(n) && n > 0 && n !== value) onSave(n);
+    else setText(String(value));
+  };
+  return (
+    <label className="block text-xs text-oracle-muted">
+      <span className="mb-1.5 block">{label}</span>
+      <input
+        type="text"
+        inputMode="decimal"
+        className="w-full rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2 text-sm text-oracle-text"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => e.key === "Enter" && commit()}
+      />
     </label>
   );
 }

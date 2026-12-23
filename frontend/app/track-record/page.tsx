@@ -3,14 +3,17 @@
 import { useState } from "react";
 import { Calibration } from "@/components/track/Calibration";
 import { IntervalAxis, IntervalRow } from "@/components/track/IntervalRow";
+import { TradeTests } from "@/components/track/TradeTests";
 import { Card, Notice } from "@/components/ui/Card";
 import { Choices } from "@/components/ui/Choices";
+import { HowToRead } from "@/components/ui/HowToRead";
 import { LoadingSkeleton } from "@/components/ui/LoadingSkeleton";
 import { HORIZONS } from "@/lib/constants";
 import type {
   BacktestReport,
   DirectionReport,
   Experiment,
+  LiveBig,
   LiveLine,
   LiveRecord,
   TrackRecord,
@@ -32,6 +35,24 @@ export default function TrackRecordPage() {
           gets.
         </p>
       </div>
+      <HowToRead id="track-record" title="How to read this page">
+        <li>
+          <b>50% is a coin flip</b> for up-or-down and stronger-coin forecasts. A result counts as better than a coin
+          flip only if its whole margin (the thin bar around each dot) is above 50%.
+        </li>
+        <li>
+          <b>Most confident fifth</b> means the 1 in 5 forecasts the model was surest about. They are right more often,
+          which is why the app only makes a call at those confidence levels.
+        </li>
+        <li>
+          <b>Test on past data</b> replays 2020 to today: the model only ever learned from days before the ones it was
+          tested on. <b>Live</b> counts forecasts saved by this app since you started it.
+        </li>
+        <li>
+          <b>Price ranges and big moves</b> are judged differently: did the price stay inside as often as promised,
+          and did a big move come as often as the chance said?
+        </li>
+      </HowToRead>
       {error && !data && <Notice bad>{error.message}</Notice>}
       {!data && !error && <LoadingSkeleton className="h-96" />}
       {data && !data.backtest && (
@@ -51,6 +72,8 @@ function Tiles({ report }: { report: BacktestReport }) {
   const day = report.direction.find((r) => r.horizon === 1)!;
   const week = report.strength.find((r) => r.horizon === 7)!;
   const range = report.range.find((r) => r.horizon === 7)!;
+  const big = report.big_moves.find((b) => b.horizon === 1);
+  const [calm, rough] = [big?.buckets[0], big?.buckets.at(-1)];
   const tiles = [
     {
       value: formatShare(day.confident.accuracy),
@@ -67,9 +90,18 @@ function Tiles({ report }: { report: BacktestReport }) {
       label: "80% price range held, 7 days",
       text: "the goal is 80%",
     },
+    ...(calm && rough
+      ? [
+          {
+            value: formatShare(rough.happened, 0),
+            label: "Big move after a risky forecast",
+            text: `of the riskiest fifth of days had a move over 5%, against ${formatShare(calm.happened, 0)} of the calmest fifth`,
+          },
+        ]
+      : []),
   ];
   return (
-    <div className="grid gap-3 md:grid-cols-3">
+    <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
       {tiles.map((t) => (
         <div key={t.label} className="glass-static px-5 py-4">
           <div className="text-xs text-oracle-muted">{t.label}</div>
@@ -117,11 +149,48 @@ function Live({ live }: { live: LiveRecord }) {
               <LiveRow name="Up or down calls" lines={[live.calls]} />
               <LiveRow name="Stronger than the middle coin" lines={live.strength} />
               <LiveRow name="80% price range held" lines={live.range} />
+              <BigLiveRow lines={live.big_moves} />
             </tbody>
           </table>
         </div>
       )}
     </Card>
+  );
+}
+
+/** Big moves: the average chance given next to how often one came. */
+function BigLiveRow({ lines }: { lines: LiveBig[] }) {
+  return (
+    <tr className="border-b border-white/[0.05] align-top">
+      <td className="py-2.5 text-oracle-soft">Big move came (chance given)</td>
+      {HORIZONS.map((h) => {
+        const line = lines.find((l) => l.horizon === h);
+        if (!line)
+          return (
+            <td key={h} className="py-2.5 pl-4 text-right text-xs text-oracle-muted">
+              not forecast
+            </td>
+          );
+        if (line.settled + line.waiting === 0)
+          return (
+            <td key={h} className="py-2.5 pl-4 text-right text-xs text-oracle-muted">
+              over ±{line.threshold_pct}%: starts with the next forecasts
+            </td>
+          );
+        return (
+          <td key={h} className="py-2.5 pl-4 text-right">
+            <span className="block font-mono tabular-nums">
+              {line.settled ? formatShare(line.happened / line.settled) : "–"}
+              {line.settled > 0 && <span className="text-xs text-oracle-muted"> ({formatShare(line.said)})</span>}
+            </span>
+            <span className="block text-xs text-oracle-muted">
+              over ±{line.threshold_pct}%, {line.settled > 0 && `${line.settled.toLocaleString("en-US")} finished, `}
+              {line.waiting.toLocaleString("en-US")} waiting
+            </span>
+          </td>
+        );
+      })}
+    </tr>
   );
 }
 
@@ -187,10 +256,19 @@ function Backtest({ report }: { report: BacktestReport }) {
         <div className="space-y-4">
           <Card title="Stronger than the middle coin">
             <Forest list={report.strength} />
+            {report.strength_coins > report.coins.length && (
+              <p className="mt-3 text-xs leading-relaxed text-oracle-muted">
+                For 1 to 7 days the model learns from {report.strength_coins} coins, including ones that later
+                collapsed or were delisted, and is scored on the {report.coins.length} tested coins. That tested better
+                than learning from the {report.coins.length} alone.
+              </p>
+            )}
           </Card>
           <RangeHeld report={report} />
         </div>
       </div>
+      {report.big_moves.length > 0 && <BigMoves report={report} />}
+      <TradeTests report={report} />
 
       <div className="flex flex-wrap items-center gap-x-6 gap-y-3 pt-2">
         <Choices<Target>
@@ -246,12 +324,34 @@ function Backtest({ report }: { report: BacktestReport }) {
                 All {report.coins.length} coins still exist today. Coins that died are not in the test, which can
                 flatter it.
               </li>
-              <li>Trading fees are not included. An edge of 2 to 4 points can disappear in fees.</li>
+              <li>
+                These right-or-wrong rates leave out trading fees, and an edge of 2 to 4 points can disappear in
+                them. The trade plan test above includes fees, slippage and funding.
+              </li>
             </ul>
           </Card>
         </div>
       </div>
     </>
+  );
+}
+
+function BigMoves({ report }: { report: BacktestReport }) {
+  return (
+    <div className="grid gap-4 xl:grid-cols-2">
+      {report.big_moves.map((b) => (
+        <Card key={b.horizon} title={`Big moves: over ±${b.threshold_pct}% in ${dayCount(b.horizon)}`}>
+          <Calibration buckets={b.buckets} group="a fifth" />
+          <p className="mt-3 text-xs leading-relaxed text-oracle-muted">
+            A big move came after{" "}
+            {formatShare(b.happened)} of all {b.count.toLocaleString("en-US")} test days. The chance{" "}
+            {b.gain.low > 0
+              ? "did clearly better than each coin's usual rate, so it is shown on the coin pages."
+              : "did not do clearly better than each coin's usual rate."}
+          </p>
+        </Card>
+      ))}
+    </div>
   );
 }
 
@@ -337,6 +437,7 @@ const TARGET_WORDS: Record<string, string> = {
   up: "Up or down",
   beat: "Stronger coin",
   range: "Price range",
+  big: "Big move",
 };
 
 function Experiments({ list }: { list: Experiment[] }) {
@@ -409,7 +510,9 @@ function Experiments({ list }: { list: Experiment[] }) {
       </div>
       <p className="mt-3 text-xs text-oracle-muted">
         Error is in thousandths: of log loss for up-or-down and stronger-coin forecasts, of the range penalty for price
-        ranges. Higher savings are better. For price ranges, accuracy is how often the 80% range held.
+        ranges. Higher savings are better. For price ranges, accuracy is how often the 80% range held. For big moves it
+        is the ranking score: how often a day with a big move had a higher chance than a day without one (50% is no
+        skill).
       </p>
     </Card>
   );

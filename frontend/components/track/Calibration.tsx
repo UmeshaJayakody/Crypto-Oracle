@@ -8,7 +8,7 @@ const SIZE = 300;
 const PAD = { left: 44, right: 12, top: 12, bottom: 40 };
 
 /** "When it said 54%, how often did it happen?" Dots on the dashed line are perfectly honest. */
-export function Calibration({ buckets }: { buckets: Bucket[] }) {
+export function Calibration({ buckets, group = "a tenth" }: { buckets: Bucket[]; group?: string }) {
   const [active, setActive] = useState<number | null>(null);
   const values = buckets.flatMap((b) => [b.said, b.happened]);
   const from = Math.floor(Math.min(...values) * 50 - 0.2) / 50;
@@ -47,7 +47,7 @@ export function Calibration({ buckets }: { buckets: Bucket[] }) {
       <figcaption className="mt-1 min-h-5 text-xs text-oracle-soft">
         {shown
           ? `Said ${formatShare(shown.said)}, happened ${formatShare(shown.happened)} (${shown.count.toLocaleString("en-US")} forecasts)`
-          : "Each dot is a tenth of all test forecasts. On the dashed line, the chance was exactly right."}
+          : `Each dot is ${group} of all test forecasts, sorted by their chance. On the dashed line, the chance was exactly right.`}
       </figcaption>
       <details className="mt-2 text-xs text-oracle-soft">
         <summary className="text-oracle-muted">Show as a table</summary>

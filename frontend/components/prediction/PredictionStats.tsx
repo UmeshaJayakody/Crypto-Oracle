@@ -16,11 +16,11 @@ export function PredictionStats({ forecast, currency, days, record }: Props) {
   // The nearest tested length at or above the days drawn.
   const tested = record?.backtest?.range.find((x) => x.horizon >= days);
   const rows = [
-    { label: "80% range, high", value: r.high80 },
-    { label: "50% range, high", value: r.high50 },
+    { label: "Top of 80% range", value: r.high80 },
+    { label: "Top of 50% range", value: r.high50 },
     { label: "Middle", value: r.middle, strong: true },
-    { label: "50% range, low", value: r.low50 },
-    { label: "80% range, low", value: r.low80 },
+    { label: "Bottom of 50% range", value: r.low50 },
+    { label: "Bottom of 80% range", value: r.low80 },
   ];
 
   return (
@@ -36,8 +36,12 @@ export function PredictionStats({ forecast, currency, days, record }: Props) {
           </div>
         ))}
       </dl>
+      <p className="mt-4 border-t border-white/[0.07] pt-3 text-xs leading-relaxed text-oracle-muted">
+        The price should end inside the 80% range 8 times out of 10, and inside the 50% range half the time. The
+        middle is not a target: the price will almost never land on it.
+      </p>
       {tested && (
-        <p className="mt-4 border-t border-white/[0.07] pt-3 text-xs leading-relaxed text-oracle-muted">
+        <p className="mt-2 text-xs leading-relaxed text-oracle-muted">
           In tests the {tested.horizon}-day 80% range held{" "}
           <span className="text-oracle-text">{formatShare(tested.held80)}</span> of the time, and{" "}
           {formatShare(tested.worst_year, 0)} in its worst year.

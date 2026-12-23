@@ -1,63 +1,101 @@
 import { clsx } from "clsx";
 import { Card } from "@/components/ui/Card";
+import { Explain } from "@/components/ui/Explain";
 import type { CoinForecast } from "@/lib/engine-types";
-import { formatDay, formatShare } from "@/lib/formatters";
+import { formatDay } from "@/lib/formatters";
 import { directionWords } from "@/lib/wording";
 
-const AROUND = 2 * Math.PI * 42;
+const MOVE_WORDS: Record<string, string> = {
+  calm: "smaller than usual for this coin",
+  normal: "normal for this coin",
+  rough: "bigger than usual for this coin",
+};
 
-/** The chance of a higher close tomorrow. The ring starts at 50% and fills toward up or down. */
+/** Tomorrow's call in plain words: which way, how likely each side is, and how often such calls were right. */
 export function OracleScore({ forecast }: { forecast: CoinForecast }) {
   const call = forecast.direction;
   const up = call.chance > 0.5;
   const none = call.confidence === "none";
-  const color = none ? "var(--color-oracle-muted)" : up ? "var(--color-oracle-up)" : "var(--color-oracle-down)";
-  // Ten points away from 50% fills half the ring. Real forecasts almost never go further.
-  const arc = Math.min(Math.abs(call.chance - 0.5) / 0.1, 1) * (AROUND / 2);
+  const pUp = Math.round(call.chance * 100);
+  const pDown = 100 - pUp;
   const measured = call.measured;
+  const right = measured ? Math.round(measured.accuracy * 100) : null;
+
+  const meaning = none
+    ? "Up and down are about equally likely tomorrow, so the app makes no call."
+    : call.confidence === "lean"
+      ? `Slightly more likely to close ${up ? "higher" : "lower"} tomorrow than ${up ? "lower" : "higher"}.`
+      : `More likely to close ${up ? "higher" : "lower"} tomorrow than ${up ? "lower" : "higher"}.`;
 
   return (
-    <Card title="Next day" aside={<span className="text-xs text-oracle-muted">close of {formatDay(forecast.range[0].date)}</span>}>
-      <div className="flex items-center gap-5">
-        <div className="relative shrink-0">
-          <svg width="112" height="112" viewBox="0 0 100 100" aria-hidden>
-            <circle cx="50" cy="50" r="42" fill="none" stroke="rgb(255 255 255 / 0.08)" strokeWidth="7" />
-            <circle
-              cx="50" cy="50" r="42" fill="none"
-              stroke={color} strokeWidth="7"
-              strokeDasharray={`${arc} ${AROUND}`}
-              transform={up ? "rotate(-90 50 50)" : "translate(100 0) scale(-1 1) rotate(-90 50 50)"}
-            />
-            <line x1="50" y1="2.5" x2="50" y2="13.5" stroke="rgb(255 255 255 / 0.55)" strokeWidth="1.2" />
-          </svg>
-          <div className="absolute inset-0 flex flex-col items-center justify-center">
-            <span className="text-2xl font-semibold">{formatShare(call.chance, 0)}</span>
-            <span className="text-[11px] text-oracle-muted">chance of up</span>
-          </div>
+    <Card
+      title="Tomorrow"
+      aside={
+        <span className="inline-flex items-center text-xs text-oracle-muted">
+          close of {formatDay(forecast.range[0].date)} (UTC)
+          <Explain left>
+            Compares tomorrow&apos;s daily close (00:00 UTC) with today&apos;s. Crypto direction is very hard to
+            predict, so even the best calls are only a little better than a coin flip.
+          </Explain>
+        </span>
+      }
+    >
+      <p
+        className={clsx(
+          "text-xl font-semibold",
+          none ? "text-oracle-text" : up ? "text-oracle-up-text" : "text-oracle-down-text",
+        )}
+      >
+        {!none && <span aria-hidden>{up ? "▲ " : "▼ "}</span>}
+        {directionWords(call)}
+      </p>
+      <p className="mt-1 text-sm leading-relaxed text-oracle-soft">{meaning}</p>
+
+      {/* Both sides with their chance. The side the app calls is drawn in full colour. */}
+      <div className="mt-4" role="img" aria-label={`Chance of a higher close ${pUp}%, of a lower close ${pDown}%`}>
+        <div className="flex justify-between text-xs" aria-hidden>
+          <span className={clsx(!none && up ? "text-oracle-up-text" : "text-oracle-muted")}>
+            Up <span className="font-mono tabular-nums">{pUp}%</span>
+          </span>
+          <span className={clsx(!none && !up ? "text-oracle-down-text" : "text-oracle-muted")}>
+            <span className="font-mono tabular-nums">{pDown}%</span> Down
+          </span>
         </div>
-        <div>
-          <p className={clsx("text-lg font-semibold", none ? "text-oracle-text" : up ? "text-oracle-up-text" : "text-oracle-down-text")}>
-            {!none && <span aria-hidden>{up ? "▲ " : "▼ "}</span>}
-            {directionWords(call)}
-          </p>
-          <p className="mt-1 text-xs leading-relaxed text-oracle-soft">
-            Expected move: about ±{forecast.volatility.next_day_pct.toFixed(1)}%.{" "}
-            {{
-              calm: "That is calmer than usual.",
-              normal: "That is normal for this coin.",
-              rough: "That is rougher than usual.",
-            }[forecast.volatility.mood]}
-          </p>
+        <div className="relative mt-1.5 flex h-2.5 gap-0.5 overflow-hidden rounded-full" aria-hidden>
+          <div
+            className={clsx("rounded-l-full", none ? "bg-white/25" : up ? "bg-oracle-up" : "bg-oracle-up/30")}
+            style={{ width: `${pUp}%` }}
+          />
+          <div
+            className={clsx("flex-1 rounded-r-full", none ? "bg-white/15" : !up ? "bg-oracle-down" : "bg-oracle-down/30")}
+          />
+          <div className="absolute -inset-y-0.5 left-1/2 w-px bg-white/60" />
         </div>
+        <p className="mt-1 text-center text-[11px] text-oracle-muted" aria-hidden>
+          50% line: a coin flip
+        </p>
       </div>
-      {measured && (
-        <p className="mt-4 border-t border-white/[0.07] pt-3 text-xs leading-relaxed text-oracle-muted">
-          {none ? "Forecasts this unsure" : "Calls this confident"} were right{" "}
-          <span className="text-oracle-text">{formatShare(measured.accuracy)}</span> of the time in{" "}
-          {measured.count.toLocaleString("en-US")} past tests (margin {formatShare(measured.low)} to{" "}
-          {formatShare(measured.high)}). {none && "That is too close to a coin flip to act on."}
+
+      {measured && right !== null && (
+        <p className="mt-4 border-t border-white/[0.07] pt-3 text-sm leading-relaxed text-oracle-soft">
+          {none ? "Forecasts this unsure" : "Calls like this"} were right{" "}
+          <span className="font-semibold text-oracle-text">{right} times in 100</span> in{" "}
+          {measured.count.toLocaleString("en-US")} past tests. A coin flip is right 50 times in 100.{" "}
+          {none
+            ? "That is too close to a coin flip to act on."
+            : `A small edge: still wrong about ${100 - right} times in 100.`}
+          <span className="mt-1 block text-xs text-oracle-muted">
+            Allowing for luck, the true rate is likely between {Math.round(measured.low * 100)} and{" "}
+            {Math.round(measured.high * 100)} in 100.
+          </span>
         </p>
       )}
+
+      <p className="mt-3 text-xs leading-relaxed text-oracle-muted">
+        Typical move tomorrow: about{" "}
+        <span className="font-mono text-oracle-soft tabular-nums">±{forecast.volatility.next_day_pct.toFixed(1)}%</span>,{" "}
+        {MOVE_WORDS[forecast.volatility.mood] ?? MOVE_WORDS.normal}.
+      </p>
     </Card>
   );
 }

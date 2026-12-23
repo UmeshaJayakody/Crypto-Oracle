@@ -11,7 +11,7 @@ export function StatusBar() {
   const { data: status, error } = useApi<SystemStatus>("/api/settings/system", 30);
 
   return (
-    <header className="relative z-20 flex shrink-0 items-center gap-4 border-b border-white/[0.07] bg-white/[0.015] px-4 py-2.5 sm:px-6">
+    <header className="no-print relative z-20 flex shrink-0 items-center gap-4 border-b border-white/[0.07] bg-white/[0.015] px-4 py-2.5 sm:px-6">
       <div className="w-full max-w-72">
         <CoinSearch />
       </div>

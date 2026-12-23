@@ -140,3 +140,11 @@
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* Printing a report: the whole page in its own colours, without the menus. */
+@media print {
+  html, body { height: auto !important; overflow: visible !important; display: block !important; }
+  body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body > aside, body nav, .no-print { display: none !important; }
+  main { overflow: visible !important; }
+}

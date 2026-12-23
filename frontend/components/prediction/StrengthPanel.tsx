@@ -1,11 +1,12 @@
 import { Card } from "@/components/ui/Card";
 import { Diverging } from "@/components/ui/Diverging";
-import type { CoinForecast } from "@/lib/engine-types";
+import type { CoinForecast, TrackRecord } from "@/lib/engine-types";
 import { formatShare } from "@/lib/formatters";
 import { dayCount, strengthWords } from "@/lib/wording";
 
 /** The chance of doing better than the middle one of the tested coins. */
-export function StrengthPanel({ forecast }: { forecast: CoinForecast }) {
+export function StrengthPanel({ forecast, record }: { forecast: CoinForecast; record?: TrackRecord }) {
+  const learned = record?.backtest?.strength_coins ?? 0;
   return (
     <Card title="Against the other coins">
       <table className="w-full text-sm">
@@ -32,6 +33,8 @@ export function StrengthPanel({ forecast }: { forecast: CoinForecast }) {
       <p className="mt-3 border-t border-white/[0.07] pt-3 text-xs leading-relaxed text-oracle-muted">
         The chance of doing better than the middle one of the 12 tested coins. A stronger coin can still fall when the
         whole market falls.
+        {learned > 12 &&
+          ` For 1 to 7 days the model learns from ${learned} coins, including ones that later collapsed, because that tested better.`}
       </p>
     </Card>
   );
