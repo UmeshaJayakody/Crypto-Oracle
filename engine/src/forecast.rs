@@ -6,8 +6,9 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::coins::{CORE, CoinDef};
+use crate::eval::big_moves::{self, BIG_MOVES};
 use crate::eval::metrics::Score;
-use crate::eval::report::{BacktestReport, DirectionReport, HORIZONS};
+use crate::eval::report::{BacktestReport, DirectionReport, HORIZONS, WIDE_STRENGTH};
 use crate::eval::walk_forward::{Calibration, Target, known_before, outcomes};
 use crate::features::{MarketAverages, Rows, group};
 use crate::market::{Coin, Market};
@@ -19,7 +20,7 @@ use crate::util::{day_label, iso_ms, now_ms};
 
 /// Names the current inputs and settings. Change it whenever either changes, so old test
 /// results are never shown next to a new model.
-pub const MODEL: &str = "v2.2";
+pub const MODEL: &str = "v2.4";
 
 pub const DAYS: usize = 30;
 /// After this many days the range held less steadily in tests, so the chart says so.
@@ -81,6 +82,19 @@ pub struct Volatility {
     pub mood: String,
 }
 
+/// The chance of a big move, up or down, from the price range model.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+pub struct BigMove {
+    /// Days ahead: the close that many days after `as_of` is compared with its close.
+    #[ts(type = "number")]
+    pub horizon: usize,
+    /// The size of move that counts as big, in percent either way.
+    pub threshold_pct: f64,
+    pub chance: f64,
+    /// How often this coin made such a move in its whole history.
+    pub usual: f64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct CoinForecast {
     pub coin_id: String,
@@ -105,6 +119,8 @@ pub struct CoinForecast {
     pub drivers: Vec<Driver>,
     pub strength_drivers: Vec<Driver>,
     pub volatility: Volatility,
+    #[serde(default)]
+    pub big_moves: Vec<BigMove>,
 }
 
 impl CoinForecast {
@@ -126,12 +142,17 @@ struct Trained {
     horizon: usize,
     model: Direction,
     report: DirectionReport,
+    /// Learned from the wide market, so its inputs must come from there too.
+    wide: bool,
 }
 
 pub struct Engine {
     pub market: Market,
     pub last_day: usize,
     averages: MarketAverages,
+    /// The tested coins plus the extra ones the 1 to 7-day strength models learn from.
+    wide: Market,
+    wide_averages: MarketAverages,
     up: Trained,
     strength: Vec<Trained>,
     shapes: Vec<Horizon>,
@@ -146,6 +167,7 @@ impl Trained {
         target: Target,
         horizon: usize,
         report: &BacktestReport,
+        wide: bool,
     ) -> Result<Self> {
         let out = outcomes(m, rows, horizon, target);
         let picked = known_before(rows, &out, horizon, m.days);
@@ -159,7 +181,7 @@ impl Trained {
             .find(target, horizon)
             .with_context(|| format!("the backtest has no {} {horizon}-day test", target.name()))?
             .clone();
-        Ok(Self { horizon, model, report })
+        Ok(Self { horizon, model, report, wide })
     }
 
     fn call(&self, x: &[f32]) -> Call {
@@ -209,13 +231,21 @@ impl Engine {
             market.coins[0].last + 1 == market.days,
             "the newest Bitcoin price is missing; every forecast needs it"
         );
-        let rows = Rows::build(&market);
+        let wide = Market::load_wide(store)?;
+        ensure!(wide.days >= market.days, "the wide market ends before the tested coins");
+        let (rows, wide_rows) = rayon::join(|| Rows::build(&market), || Rows::build(&wide));
         let jobs: Vec<(Target, usize)> = std::iter::once((Target::Up, 1))
             .chain(HORIZONS.iter().map(|&h| (Target::Beat, h)))
             .collect();
         let mut trained = jobs
             .par_iter()
-            .map(|&(target, h)| Trained::fit(&market, &rows, target, h, report))
+            .map(|&(target, h)| {
+                if target == Target::Beat && WIDE_STRENGTH.contains(&h) {
+                    Trained::fit(&wide, &wide_rows, target, h, report, true)
+                } else {
+                    Trained::fit(&market, &rows, target, h, report, false)
+                }
+            })
             .collect::<Result<Vec<_>>>()?;
         let up = trained.remove(0);
         let shapes: Vec<Horizon> = (1..=DAYS)
@@ -238,6 +268,8 @@ impl Engine {
             .collect();
         Ok(Self {
             averages: MarketAverages::new(&market),
+            wide_averages: MarketAverages::new(&wide),
+            wide,
             last_day: market.days - 1,
             market,
             up,
@@ -249,6 +281,14 @@ impl Engine {
 
     pub fn as_of_day(&self) -> i64 {
         self.market.day_number(self.last_day)
+    }
+
+    /// The volatility forecast for the next `h` days of a tested coin, as a log return. Trade
+    /// plans set their stop and target from it, exactly as in the trade test.
+    pub fn sigma(&self, pair: &str, h: usize) -> Option<f64> {
+        let c = self.market.coins.iter().find(|c| c.symbol == pair)?;
+        let x = range::inputs(&self.market, c, self.last_day)?;
+        Some(self.shapes.get(h.checked_sub(1)?)?.sigma(&x))
     }
 
     /// Forecasts for all tested coins. A coin whose newest price is missing is left out.
@@ -267,6 +307,8 @@ impl Engine {
         ensure!(c.last == d, "{} has no price for the last closed day", id.name);
         let too_young = || format!("{} has less than {} days of price history", id.name, range::MIN_HISTORY);
         let x = Rows::one(&self.market, &self.averages, c, d).with_context(too_young)?;
+        let x_wide = Rows::one(&self.wide, &self.wide_averages, c, d).with_context(too_young)?;
+        let input = |t: &Trained| if t.wide { &x_wide } else { &x };
         let v = range::inputs(&self.market, c, d).with_context(too_young)?;
 
         let price = c.close[d];
@@ -316,16 +358,36 @@ impl Engine {
             tested,
             drivers: self.up.drivers(&x),
             direction,
-            strength: self.strength.iter().map(|t| t.call(&x)).collect(),
+            strength: self.strength.iter().map(|t| t.call(input(t))).collect(),
             strength_drivers: self
                 .strength
                 .iter()
                 .find(|t| t.horizon == 7)
-                .map(|t| t.drivers(&x))
+                .map(|t| t.drivers(input(t)))
                 .unwrap_or_default(),
             range,
             examples,
             volatility: self.volatility(c, sigmas[0]),
+            big_moves: BIG_MOVES
+                .iter()
+                .map(|&(h, pct)| {
+                    let shape = &self.shapes[h - 1];
+                    let (mut big, mut all) = (0, 0);
+                    for i in c.first..=d.saturating_sub(h) {
+                        let moved = c.future(i, h);
+                        if moved.is_finite() {
+                            big += big_moves::is_big(moved, pct) as usize;
+                            all += 1;
+                        }
+                    }
+                    BigMove {
+                        horizon: h,
+                        threshold_pct: pct,
+                        chance: big_moves::chance(shape, shape.sigma(&v), pct),
+                        usual: big_moves::usual(big, all),
+                    }
+                })
+                .collect(),
         })
     }
 

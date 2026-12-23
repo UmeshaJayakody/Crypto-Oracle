@@ -19,6 +19,7 @@ mod settings;
 mod store;
 #[cfg(test)]
 mod testing;
+mod trades;
 mod types;
 mod util;
 
@@ -62,8 +63,8 @@ enum Command {
     /// Refresh the TypeScript types the pages use
     #[command(hide = true)]
     Types,
-    /// Test one idea against the current model and log the result: tree-seeds, more-coins or
-    /// trend-rule
+    /// Test one idea against the current model and log the result. Run `sync` first so the
+    /// outside signals are saved. Names: see eval::experiment::NAMES
     #[command(hide = true)]
     Experiment { name: String },
 }
@@ -114,13 +115,14 @@ async fn main() -> Result<()> {
         Command::Sync => {
             let report = data::sync(&store, &data::Http::new()?, &coins::CORE).await?;
             println!(
-                "Saved {} candles, {} funding rates, {} Fear & Greed days, {} days of hourly volatility \
-                 and {} days of open interest in {:.0}s.",
+                "Saved {} candles, {} funding rates, {} Fear & Greed days, {} days of hourly volatility, \
+                 {} days of open interest and {} days of outside signals in {:.0}s.",
                 report.candles,
                 report.funding,
                 report.fear_greed,
                 report.hourly,
                 report.positioning,
+                report.signals,
                 started.elapsed().as_secs_f64()
             );
             for p in &report.problems {
@@ -129,43 +131,41 @@ async fn main() -> Result<()> {
         }
         Command::Backtest => {
             let m = market::Market::load(&store, &coins::CORE)?;
+            let wide = market::Market::load_wide(&store)?;
             let rows = features::Rows::build(&m);
-            let report = eval::report::backtest(&m, &rows, MODEL);
+            let report = eval::report::backtest(&m, &rows, &wide, &features::Rows::build(&wide), MODEL);
             eval::report::print(&report);
             store.save_document("backtest", &serde_json::to_string(&report)?)?;
             println!("\nDone in {:.0}s.", started.elapsed().as_secs_f64());
         }
         Command::Experiment { name } => {
-            use eval::experiment::{EXTRA_PAIRS, run_named};
+            use eval::experiment::run_named;
+            let http = data::Http::new()?;
             if name == "hourly-volatility" {
                 // The hourly candles come with the normal download.
-                data::sync(&store, &data::Http::new()?, &coins::CORE).await?;
+                data::sync(&store, &http, &coins::CORE).await?;
             }
-            let m = market::Market::load(&store, &coins::CORE)?;
-            let other = if name == "more-coins" || name == "other-coins" {
-                let report = data::sync_pairs(&store, &data::Http::new()?, &EXTRA_PAIRS).await?;
-                println!("Saved {} candles for the extra coins.", report.candles);
-                for p in report.problems.iter().filter(|p| !p.contains("funding")) {
+            let signals = ["implied-volatility", "stablecoins", "stocks-dollar", "etf-flows"].contains(&name.as_str());
+            if signals {
+                let mut report = data::SyncReport::default();
+                data::sync_signals(&store, &http, &mut report).await?;
+                println!("Saved {} days of outside signals.", report.signals);
+                for p in &report.problems {
                     println!("  problem: {p}");
                 }
-                let mut pairs: Vec<&str> = coins::CORE.iter().map(|c| c.pair).collect();
-                for p in EXTRA_PAIRS {
-                    if store.last_candle_day(p)?.is_some() {
-                        pairs.push(p);
-                    }
-                }
-                let mut wide = market::Market::load_pairs(&store, &pairs)?;
-                let (days, label) = (wide.days, |i: usize| util::day_label(market::BASE_DAY + i as i64));
-                for c in wide.coins.iter_mut().skip(coins::CORE.len()) {
-                    let cut = c.end_at_first_gap();
-                    let ended = c.last + 1 < days;
-                    println!(
-                        "  {:<10} {} to {}{}",
-                        c.symbol,
-                        label(c.first),
-                        label(c.last),
-                        if cut { " (cut at a gap)" } else if ended { " (ended)" } else { "" }
-                    );
+            }
+            let mut m = market::Market::load(&store, &coins::CORE)?;
+            if signals {
+                m = m.with_signals(&store)?;
+            }
+            let other = if ["more-coins", "other-coins", "more-coins-strength"].contains(&name.as_str()) {
+                let report = data::sync_extra(&store, &http).await?;
+                println!("Saved {} candles for the extra coins.", report.candles);
+                let wide = market::Market::load_wide(&store)?;
+                let label = |i: usize| util::day_label(market::BASE_DAY + i as i64);
+                for c in wide.coins.iter().skip(coins::CORE.len()) {
+                    let ended = c.last + 1 < wide.days;
+                    println!("  {:<10} {} to {}{}", c.symbol, label(c.first), label(c.last), if ended { " (ended)" } else { "" });
                 }
                 Some(wide)
             } else {

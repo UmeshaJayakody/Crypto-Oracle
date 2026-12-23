@@ -52,5 +52,5 @@ pub fn random_market(coins: usize, days: usize, seed: u32, echo: f64) -> Market 
         })
         .collect();
     let fear_greed = (0..days).map(|_| (rng.unit() * 100.0).floor()).collect();
-    Market { days, coins, fear_greed }
+    Market { days, coins, fear_greed, signals: Default::default() }
 }

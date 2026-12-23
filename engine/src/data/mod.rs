@@ -4,6 +4,7 @@ pub mod binance;
 pub mod coingecko;
 pub mod fear_greed;
 pub mod rss;
+pub mod signals;
 
 use std::time::Duration;
 
@@ -59,6 +60,7 @@ impl Http {
         self.fetch(url, query, 4).await
     }
 
+
     /// Tries once. For requests a person is waiting on, where a saved copy is better than a
     /// long wait.
     pub async fn text_once(&self, url: &str, query: &[(&str, String)]) -> Result<String> {
@@ -84,7 +86,7 @@ impl Http {
                         break;
                     }
                 }
-                Err(e) => last = anyhow!("{url}: {e}"),
+                Err(e) => last = anyhow::Error::new(e).context(url.to_string()),
             }
         }
         Err(last)
@@ -116,6 +118,8 @@ pub struct SyncReport {
     /// Days of hourly variance and of futures positions saved.
     pub hourly: usize,
     pub positioning: usize,
+    /// Days of outside signals saved: options volatility, stablecoins, stocks, ETF flows.
+    pub signals: usize,
     pub problems: Vec<String>,
 }
 
@@ -151,6 +155,41 @@ pub async fn sync(store: &Store, http: &Http, coins: &[CoinDef]) -> Result<SyncR
         }
     }
     Ok(report)
+}
+
+/// Prices of the extra coins the strength model also learns from. Each is downloaded in full
+/// once; after that only the ones still trading are updated. Their problems are logged, not
+/// shown, because the tested coins do not depend on them.
+pub async fn sync_extra(store: &Store, http: &Http) -> Result<SyncReport> {
+    let recent = crate::util::last_closed_day() - 7;
+    let mut pairs = vec![];
+    for &pair in &crate::coins::EXTRA_PAIRS {
+        if store.last_candle_day(pair)?.is_none_or(|d| d >= recent) {
+            pairs.push(pair);
+        }
+    }
+    let report = sync_pairs(store, http, &pairs).await?;
+    for p in &report.problems {
+        tracing::warn!("extra coin: {p}");
+    }
+    Ok(report)
+}
+
+/// Market signals from outside the exchanges, for the experiments only: none of them improved
+/// the model, so the daily download leaves them out. A source that fails keeps its history.
+pub async fn sync_signals(store: &Store, http: &Http, report: &mut SyncReport) -> Result<()> {
+    use signals::*;
+    let from = store.last_series_day(DVOL_BTC)?.map(|d| d + 1);
+    // The S&P 500, Nasdaq and dollar series come from FRED, which does not answer this program;
+    // they were saved once from its CSV download pages (see signals.rs).
+    let (dvol, coins, etf) = tokio::join!(dvol(http, "BTC", from), stablecoins(http), etf_flows(http));
+    for (name, rows) in [(DVOL_BTC, dvol), (STABLECOINS, coins), (ETF_FLOWS, etf)] {
+        match rows {
+            Ok(rows) => report.signals += store.save_series(name, &rows)?,
+            Err(e) => report.problems.push(format!("{name} signal: {e:#}")),
+        }
+    }
+    Ok(())
 }
 
 /// Moves hourly variance saved by the earlier experiment into its table, so it is not downloaded

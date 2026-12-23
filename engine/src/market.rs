@@ -40,11 +40,30 @@ pub struct Market {
     /// BTC is always coin 0.
     pub coins: Vec<Coin>,
     pub fear_greed: Vec<f64>,
+    /// Outside signals by name (see `data::signals`), on the same calendar. NaN where unknown.
+    pub signals: std::collections::BTreeMap<&'static str, Vec<f64>>,
 }
 
 impl Market {
     pub fn load(store: &Store, defs: &[CoinDef]) -> Result<Self> {
         Self::load_pairs(store, &defs.iter().map(|d| d.pair).collect::<Vec<_>>())
+    }
+
+    /// The 12 tested coins first, in the same order, then every extra coin with saved prices.
+    /// An extra coin ends at its first missing day, so a pair that was reused for a new coin
+    /// never joins two coins together.
+    pub fn load_wide(store: &Store) -> Result<Self> {
+        let mut pairs: Vec<&str> = crate::coins::CORE.iter().map(|c| c.pair).collect();
+        for p in crate::coins::EXTRA_PAIRS {
+            if store.last_candle_day(p)?.is_some() {
+                pairs.push(p);
+            }
+        }
+        let mut wide = Self::load_pairs(store, &pairs)?;
+        for c in wide.coins.iter_mut().skip(crate::coins::CORE.len()) {
+            c.end_at_first_gap();
+        }
+        Ok(wide)
     }
 
     pub fn load_pairs(store: &Store, pairs: &[&str]) -> Result<Self> {
@@ -63,7 +82,35 @@ impl Market {
                 fear_greed[d as usize] = value;
             }
         }
-        Ok(Self { days, coins, fear_greed })
+        Ok(Self { days, coins, fear_greed, signals: Default::default() })
+    }
+
+    /// Adds the outside signals, for the experiments only. None of them improved the model, so
+    /// the live forecasts and the accuracy test load markets without them (an empty input is
+    /// worth nothing to the models).
+    pub fn with_signals(mut self, store: &Store) -> Result<Self> {
+        for name in crate::data::signals::ALL {
+            let mut v = vec![f64::NAN; self.days];
+            for (day, value) in store.series(name)? {
+                let d = day - BASE_DAY;
+                if d >= 0 && (d as usize) < self.days {
+                    v[d as usize] = value;
+                }
+            }
+            self.signals.insert(name, v);
+        }
+        Ok(self)
+    }
+
+    /// The newest value of a signal known `lag` days before day `d`, looking back at most
+    /// `stale` days (weekends and holidays have no value). NaN if there is none.
+    pub fn signal(&self, name: &str, d: usize, lag: usize, stale: usize) -> f64 {
+        let Some(v) = self.signals.get(name) else { return f64::NAN };
+        if d < lag {
+            return f64::NAN;
+        }
+        let end = d - lag;
+        (end.saturating_sub(stale)..=end).rev().map(|i| v[i]).find(|x| !x.is_nan()).unwrap_or(f64::NAN)
     }
 
     /// The same market as it looked at the close of day `d`. Used to prove nothing leaks.
@@ -92,7 +139,8 @@ impl Market {
                 range_var: cut(&c.range_var),
             })
             .collect();
-        Self { days: n, coins, fear_greed: cut(&self.fear_greed) }
+        let signals = self.signals.iter().map(|(k, v)| (*k, cut(v))).collect();
+        Self { days: n, coins, fear_greed: cut(&self.fear_greed), signals }
     }
 
     pub fn day_number(&self, index: usize) -> i64 {

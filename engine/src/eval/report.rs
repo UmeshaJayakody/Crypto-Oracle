@@ -7,15 +7,24 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::metrics::{Score, auc, average, block_days, hit_rate, log_loss};
+use super::big_moves::{self, BIG_MOVES, BigMoveReport};
 use super::range_test::{self, RangeReport};
+use super::trades::{self as trade_test, PlanTest, Source, TradeTest};
 use super::walk_forward::{
-    Calibration, Pred, Setup, Target, calibrated, confidence_cut, most_confident, run,
+    Calibration, Pred, Setup, Target, calibrated, confidence_cut, most_confident, on_tested_coins,
+    run,
 };
 use crate::features::Rows;
+use crate::forecast::Confidence;
 use crate::market::Market;
+use crate::trades::Kind;
 use crate::util::{day_label, year_of};
 
 pub const HORIZONS: [usize; 5] = [1, 3, 7, 14, 30];
+
+/// "Stronger than the middle coin" learns from every coin in `Market::load_wide` at these
+/// horizons, because that tested better; at 14 and 30 days it did not.
+pub const WIDE_STRENGTH: [usize; 3] = [1, 3, 7];
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 pub struct NamedScore {
@@ -84,6 +93,19 @@ pub struct BacktestReport {
     pub direction: Vec<DirectionReport>,
     pub strength: Vec<DirectionReport>,
     pub range: Vec<RangeReport>,
+    /// How many coins the 1 to 7-day strength model learned from (from model v2.3).
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub strength_coins: usize,
+    /// The chance of a big move up or down (from model v2.3).
+    #[serde(default)]
+    pub big_moves: Vec<BigMoveReport>,
+    /// Each kind of trade plan with its stop and target rule, after costs (from model v2.4).
+    #[serde(default)]
+    pub trades: Vec<TradeTest>,
+    /// The passing kinds traded together, one plan per coin per day.
+    #[serde(default)]
+    pub plans: PlanTest,
 }
 
 impl BacktestReport {
@@ -93,6 +115,10 @@ impl BacktestReport {
             Target::Beat => &self.strength,
         };
         list.iter().find(|r| r.horizon == horizon)
+    }
+
+    pub fn trade_test(&self, kind: Kind, horizon: usize, level: Confidence) -> Option<&TradeTest> {
+        self.trades.iter().find(|t| t.kind == kind && t.horizon == horizon && t.level == level)
     }
 }
 
@@ -194,13 +220,28 @@ pub fn summarize(m: &Market, preds: &[Pred], h: usize, target: Target) -> Direct
     }
 }
 
-pub fn backtest(m: &Market, rows: &Rows, model: &str) -> BacktestReport {
-    let test = |target: Target| -> Vec<DirectionReport> {
+/// The whole test. `wide` is the market of `Market::load_wide`, whose first coins are `m`'s.
+pub fn backtest(m: &Market, rows: &Rows, wide: &Market, wide_rows: &Rows, model: &str) -> BacktestReport {
+    let preds = |target: Target| -> Vec<Vec<Pred>> {
         HORIZONS
             .iter()
-            .map(|&h| summarize(m, &run(m, rows, &Setup::new(h, target)), h, target))
+            .map(|&h| {
+                if target == Target::Beat && WIDE_STRENGTH.contains(&h) {
+                    on_tested_coins(run(wide, wide_rows, &Setup::new(h, target)), m, rows, h)
+                } else {
+                    run(m, rows, &Setup::new(h, target))
+                }
+            })
             .collect()
     };
+    let (up, beat) = (preds(Target::Up), preds(Target::Beat));
+    let test = |target: Target, all: &[Vec<Pred>]| -> Vec<DirectionReport> {
+        HORIZONS.iter().zip(all).map(|(&h, p)| summarize(m, p, h, target)).collect()
+    };
+    // The trade test uses the same forecasts: next-day calls and "stronger than the middle coin".
+    let mut sources = vec![Source { kind: Kind::NextDay, horizon: HORIZONS[0], preds: &up[0] }];
+    sources.extend(HORIZONS.iter().zip(&beat).map(|(&h, p)| Source { kind: Kind::VsCoins, horizon: h, preds: p }));
+    let (trades, plans) = trade_test::run(m, &sources);
     BacktestReport {
         made_at: crate::util::iso_ms(crate::util::now_ms()),
         model: model.into(),
@@ -208,9 +249,13 @@ pub fn backtest(m: &Market, rows: &Rows, model: &str) -> BacktestReport {
         last_day: day_label(m.day_number(m.days - 1)),
         coins: m.coins.iter().map(|c| c.symbol.clone()).collect(),
         rows: rows.len(),
-        direction: test(Target::Up),
-        strength: test(Target::Beat),
+        direction: test(Target::Up, &up),
+        strength: test(Target::Beat, &beat),
         range: HORIZONS.par_iter().map(|&h| range_test::run(m, h)).collect(),
+        strength_coins: wide.coins.len(),
+        big_moves: BIG_MOVES.par_iter().map(|&(h, pct)| big_moves::run(m, h, pct)).collect(),
+        trades,
+        plans,
     }
 }
 
@@ -256,4 +301,18 @@ pub fn print(r: &BacktestReport) {
             100.0 * x.held50, x.volatility_r2, 100.0 * x.error_vs_history, 100.0 * x.error_vs_last90
         );
     }
+    println!("\nBIG MOVES (chance of a move larger than the threshold, against the coin's usual share)");
+    for b in &r.big_moves {
+        let groups: Vec<String> = b
+            .buckets
+            .iter()
+            .map(|g| format!("{:.0}%->{:.0}%", 100.0 * g.said, 100.0 * g.happened))
+            .collect();
+        println!(
+            "  {:>2}d over {:.0}%: happened {:.1}%  ranking {:.3} (usual share {:.3})  log-loss gain {:+.4} [{:+.4} .. {:+.4}]  said->happened {}",
+            b.horizon, b.threshold_pct, 100.0 * b.happened, b.auc, b.usual_auc,
+            b.gain.accuracy, b.gain.low, b.gain.high, groups.join(" ")
+        );
+    }
+    trade_test::print(&r.trades, &r.plans);
 }

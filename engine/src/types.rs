@@ -3,15 +3,21 @@
 use ts_rs::{Config, TS};
 
 use crate::api::*;
+use crate::eval::big_moves::BigMoveReport;
 use crate::eval::gate::Experiment;
 use crate::eval::metrics::Score;
 use crate::eval::range_test::{RangeReport, YearHeld};
 use crate::eval::report::{BacktestReport, Bucket, DirectionReport, NamedScore, YearScore};
-use crate::forecast::{Call, CoinForecast, Confidence, DayRange, Driver, Volatility};
-use crate::ledger::{LiveLine, LiveRecord, PastForecast};
+use crate::eval::trades::{PlanTest, TradeMonth, TradeTest, TradeYear, Verdict};
+use crate::forecast::{BigMove, Call, CoinForecast, Confidence, DayRange, Driver, Volatility};
+use crate::ledger::{LiveBig, LiveLine, LiveRecord, PastForecast};
 use crate::news::{NewsCounts, NewsItem, NewsScore};
 use crate::service::{History, PriceDay, SourceStatus, Stage, SystemStatus};
 use crate::settings::Settings;
+use crate::trades::{
+    Exit, Group, Kind, PeriodBig, PeriodCalls, Side, SignalBoard, SignalReport, Totals, TradeResult, TradeRow,
+    TradeSignal,
+};
 
 /// Where the file belongs, seen from the engine folder.
 pub const FILE: &str = "../frontend/lib/engine-types.ts";
@@ -25,9 +31,11 @@ pub fn typescript() -> String {
         ($($t:ty),* $(,)?) => { $( out.push_str(&format!("\nexport {}\n", <$t>::decl(&cfg))); )* };
     }
     add!(
-        Score, Confidence, Call, DayRange, Driver, Volatility, CoinForecast, ForecastList,
+        Score, Confidence, Call, DayRange, Driver, Volatility, BigMove, CoinForecast, ForecastList,
         ForecastView, PastForecast, NamedScore, Bucket, YearScore, DirectionReport, YearHeld,
-        RangeReport, BacktestReport, LiveLine, LiveRecord, Experiment, TrackRecord, MarketCoin,
+        RangeReport, BigMoveReport, Kind, Side, Exit, Verdict, TradeYear, TradeMonth, TradeTest, PlanTest,
+        BacktestReport, TradeSignal, TradeResult, TradeRow, Totals, SignalBoard, Group, PeriodCalls, PeriodBig,
+        SignalReport, LiveLine, LiveBig, LiveRecord, Experiment, TrackRecord, MarketCoin,
         MarketList, GlobalStats, CoinHit, CoinInfo, PriceDay, History, NewsScore, NewsItem,
         NewsCounts, FearGreed, Settings, SourceStatus, Stage, SystemStatus,
     );

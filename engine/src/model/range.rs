@@ -10,18 +10,26 @@
 use super::logistic::solve;
 use crate::market::{Coin, Market, mean};
 
-pub const INPUTS: usize = 7;
+pub const INPUTS: usize = 8;
 /// A coin needs this much history before it gets a range.
 pub const MIN_HISTORY: usize = 91;
 /// Past moves from this many days set the width of the range: one full four-year cycle.
 pub const MEMORY: usize = 1460;
 
-/// Volatility of the last day, week, month and quarter, plus Bitcoin's week and month.
+/// Volatility of the last day, week, month and quarter, Bitcoin's week and month, and how much
+/// more (or less) options traders expect Bitcoin to move than it did last month. That last input
+/// is 0 when the options index is unknown, as before March 2021.
 pub fn inputs(m: &Market, c: &Coin, d: usize) -> Option<[f64; INPUTS]> {
     if d < c.first + MIN_HISTORY || d > c.last {
         return None;
     }
     let btc = &m.coins[0];
+    let implied = m.signal(crate::data::signals::DVOL_BTC, d, 0, 3);
+    let gap = if implied > 0.0 {
+        ((implied / 100.0).powi(2) / 365.0).ln() - mean(&btc.range_var, d, 30).ln()
+    } else {
+        0.0
+    };
     let x = [
         1.0,
         c.range_var[d].ln(),
@@ -30,6 +38,7 @@ pub fn inputs(m: &Market, c: &Coin, d: usize) -> Option<[f64; INPUTS]> {
         mean(&c.range_var, d, 90).ln(),
         mean(&btc.range_var, d, 7).ln(),
         mean(&btc.range_var, d, 30).ln(),
+        gap,
     ];
     x.iter().all(|v| v.is_finite()).then_some(x)
 }
@@ -114,6 +123,14 @@ impl Horizon {
     /// Expected size of the move over the whole horizon, as a log return.
     pub fn sigma(&self, x: &[f64; INPUTS]) -> f64 {
         (self.h as f64 * self.log_variance(x).exp()).sqrt()
+    }
+
+    /// Share of past standardized moves below `lo` or above `hi`.
+    pub fn share_outside(&self, lo: f64, hi: f64) -> f64 {
+        let n = self.moves.len() as f64;
+        let below = self.moves.partition_point(|&v| v < lo) as f64;
+        let above = n - self.moves.partition_point(|&v| v <= hi) as f64;
+        (below + above) / n
     }
 
     /// Standardized move at quantile `q` (0 to 1), interpolated between past moves.

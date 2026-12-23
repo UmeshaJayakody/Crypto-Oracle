@@ -25,6 +25,10 @@ pub struct Settings {
     pub show_examples: bool,
     /// Draw earlier forecasts on the chart.
     pub show_past: bool,
+    /// Money in the trading account, in `currency`, for the position sizes on the Signals page.
+    pub account_size: f64,
+    /// Share of the account to lose if a trade plan's stop is hit, in percent.
+    pub risk_pct: f64,
 }
 
 impl Default for Settings {
@@ -38,6 +42,8 @@ impl Default for Settings {
             news_hours: 24,
             show_examples: true,
             show_past: false,
+            account_size: 1000.0,
+            risk_pct: 1.0,
         }
     }
 }
@@ -58,6 +64,11 @@ impl Settings {
         ensure!((7..=3000).contains(&self.history_days), "past days must be 7 to 3000");
         ensure!((1..=30).contains(&self.forecast_days), "forecast days must be 1 to 30");
         ensure!((1..=168).contains(&self.news_hours), "news hours must be 1 to 168");
+        ensure!(
+            self.account_size.is_finite() && self.account_size > 0.0 && self.account_size <= 1e12,
+            "the account size must be a positive amount"
+        );
+        ensure!((0.1..=5.0).contains(&self.risk_pct), "the risk per trade must be 0.1% to 5%");
         Ok(())
     }
 

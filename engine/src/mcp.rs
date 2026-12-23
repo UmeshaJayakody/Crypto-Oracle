@@ -22,6 +22,7 @@ use crate::forecast::{Call, CoinForecast, Confidence};
 use crate::ledger;
 use crate::news::{self, NewScore};
 use crate::service::App;
+use crate::trades;
 use crate::util::{iso_ms, now_ms};
 
 /// Starts the connector and answers until Claude Code closes it.
@@ -47,6 +48,16 @@ pub struct CoinRequest {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 pub struct MoneyRequest {
+    /// Currency for prices, such as "usd", "eur" or "lkr". Default "usd".
+    currency: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+pub struct ReportRequest {
+    /// "week" (Monday to Sunday, UTC) or "month". Default "week".
+    period: Option<String>,
+    /// Any day in the period, such as "2026-12-21". Default: the last closed day.
+    date: Option<String>,
     /// Currency for prices, such as "usd", "eur" or "lkr". Default "usd".
     currency: Option<String>,
 }
@@ -84,7 +95,8 @@ pub struct ScoreItem {
 impl Connector {
     #[tool(
         description = "The newest forecast for one coin: the calibrated chance that it closes higher tomorrow, \
-        whether it is likely to beat the middle coin over 1 to 30 days, the expected size of moves, and \
+        whether it is likely to beat the middle coin over 1 to 30 days, the expected size of moves, the chance \
+        of a big move (over 5% tomorrow, over 10% in 7 days) next to the coin's usual share, and \
         50% and 80% price ranges. Each chance comes with how often forecasts that confident were right \
         in tests on past data. Made from daily closes (UTC)."
     )]
@@ -123,6 +135,7 @@ impl Connector {
                     "chance_up_next_day": round(f.direction.chance, 3),
                     "beats_middle_coin_7d": round(strength(f, 7), 3),
                     "expected_move_next_day_pct": round(f.volatility.next_day_pct, 2),
+                    "chance_of_5pct_move_next_day": f.big_moves.first().map(|b| round(b.chance, 3)),
                     "mood": f.volatility.mood,
                     "range80_7d_pct": [pct_change(week.low80, f.price), pct_change(week.high80, f.price)],
                 })
@@ -185,6 +198,47 @@ impl Connector {
             "test_on_past_data": backtest.as_ref().map(test_view),
             "live": live,
             "ideas_tested": ideas,
+        }))
+    }
+
+    #[tool(
+        description = "Today's trade signals and the trade plans among them. Each signal has the coin, long or \
+        short, entry (the daily close it came from), stop-loss, target (or none: held to the end), the day it ends, \
+        and either `plan: true` (its kind of trade made money after fees and funding in the 2024-2026 test) or a \
+        reason it has no plan. Also the open trade plans, the plans closed in the last 14 days with their results \
+        (net after costs, and R: the result in units of the loss planned at the stop), and the trade test per kind. \
+        Not financial advice."
+    )]
+    async fn get_signals(&self, Parameters(r): Parameters<MoneyRequest>) -> Result<String, String> {
+        let (currency, rate) = self.app.money(r.currency.as_deref().unwrap_or("usd")).await;
+        let set = self.app.forecasts();
+        let board = trades::board(&self.app.store, set.as_deref(), &currency, rate).map_err(|e| format!("{e:#}"))?;
+        let backtest = self.app.saved_backtest().map_err(|e| format!("{e:#}"))?;
+        text(&json!({
+            "how_to_read": "A signal is a trade plan only when its kind made money after costs in tests from 2024 on. \
+                Verdict small-edge means the average was above zero but could be luck; not-worth means it lost money. \
+                Prices are in the given currency. One open plan per coin at a time.",
+            "signals": board,
+            "trade_test": backtest.as_ref().map(trade_test_view),
+        }))
+    }
+
+    #[tool(
+        description = "The report of one week (Monday to Sunday, UTC) or one month of signals: trade plans given and \
+        closed, how they ended (target, stop or last close), net result after fees and funding, the sum of R (an \
+        account risking 1% per trade changed by that many percent), results by kind and by coin, every closed plan, \
+        how signals without a plan did, the next-day calls and big-move forecasts of the period, and days the app \
+        was off. Use it for /signal-report."
+    )]
+    async fn get_signal_report(&self, Parameters(r): Parameters<ReportRequest>) -> Result<String, String> {
+        let period = crate::api::period_of(r.period.as_deref().unwrap_or("week")).map_err(|e| e.message)?;
+        let day = crate::api::day_of(r.date.as_deref()).map_err(|e| e.message)?;
+        let (currency, rate) = self.app.money(r.currency.as_deref().unwrap_or("usd")).await;
+        let report = trades::report(&self.app.store, period, day, &currency, rate).map_err(|e| format!("{e:#}"))?;
+        let backtest = self.app.saved_backtest().map_err(|e| format!("{e:#}"))?;
+        text(&json!({
+            "report": report,
+            "same_plans_in_tests": backtest.as_ref().map(|b| trade_test_view(b)["all_plans_together"].clone()),
         }))
     }
 
@@ -329,6 +383,12 @@ fn coin_view(f: &CoinForecast, currency: &str) -> Value {
             "usual_pct": round(f.volatility.usual_pct, 2),
             "mood": f.volatility.mood,
         },
+        "big_move": f.big_moves.iter().map(|b| json!({
+            "days": b.horizon,
+            "more_than_pct_either_way": b.threshold_pct,
+            "chance": round(b.chance, 3),
+            "usual_for_this_coin": round(b.usual, 3),
+        })).collect::<Vec<_>>(),
         "price_ranges": ranges,
         "what_moves_the_next_day_chance": drivers(&f.drivers),
         "what_moves_the_strength_chance": drivers(&f.strength_drivers),
@@ -360,6 +420,16 @@ fn test_view(r: &BacktestReport) -> Value {
             "held": round(x.held80, 3),
             "worst_year": round(x.worst_year, 3),
             "best_year": round(x.best_year, 3),
+        })).collect::<Vec<_>>(),
+        "strength_learned_from_coins_1_to_7_days": r.strength_coins,
+        "big_move": r.big_moves.iter().map(|b| json!({
+            "days": b.horizon,
+            "more_than_pct_either_way": b.threshold_pct,
+            "happened": round(b.happened, 3),
+            "ranking_score": round(b.auc, 3),
+            "ranking_score_of_usual_share": round(b.usual_auc, 3),
+            "better_than_usual_share": b.beats_usual(),
+            "said_vs_happened": b.buckets.iter().map(|g| [round(g.said, 3), round(g.happened, 3)]).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
     })
 }
@@ -412,6 +482,46 @@ fn merge(view: &mut Value, more: Value) {
     }
 }
 
+/// The trade test without its month-by-month lists.
+fn trade_test_view(r: &BacktestReport) -> Value {
+    let kinds: Vec<Value> = r
+        .trades
+        .iter()
+        .map(|t| {
+            json!({
+                "kind": trades::kind_label(t.kind, t.horizon, t.level),
+                "stop_in_expected_moves": t.stop_sigma,
+                "target_in_expected_moves": t.target_sigma,
+                "verdict": t.verdict,
+                "trades_from_2024": t.fresh_trades,
+                "r_per_trade_from_2024": t.fresh_r,
+                "net_per_trade_from_2024": t.fresh_net,
+                "share_that_made_money": t.fresh_win,
+                "ended_at_target": t.target_first,
+                "ended_at_stop": t.stop_first,
+                "ended_at_last_close": t.ended,
+            })
+        })
+        .collect();
+    let fresh: Vec<f64> = r.plans.months.iter().filter(|m| m.month.as_str() >= "2024-01").map(|m| m.r_sum).collect();
+    let n = fresh.len().max(1) as f64;
+    json!({
+        "costs": "0.05% fee and 0.02% slippage on entry and on exit, plus funding; a day touching stop and target counts as stopped out",
+        "kinds": kinds,
+        "all_plans_together": {
+            "trades_from_2024": r.plans.fresh_trades,
+            "r_per_trade": r.plans.fresh_r,
+            "net_per_trade": r.plans.fresh_net,
+            "share_that_made_money": r.plans.fresh_win,
+            "average_month_percent_at_1pct_risk": fresh.iter().sum::<f64>() / n,
+            "worst_month_percent_at_1pct_risk": fresh.iter().copied().fold(0.0, f64::min),
+            "months_that_lost": fresh.iter().filter(|v| **v < 0.0).count(),
+            "months": fresh.len(),
+            "note": "The kinds were chosen by their 2024-2026 results, so these flatter a little.",
+        },
+    })
+}
+
 fn text(v: &Value) -> Result<String, String> {
     serde_json::to_string_pretty(v).map_err(|e| e.to_string())
 }
@@ -447,6 +557,8 @@ mod tests {
             "list_unscored_news",
             "save_news_scores",
             "run_backtest",
+            "get_signals",
+            "get_signal_report",
         ] {
             assert!(names.iter().any(|n| n == name), "{name} is missing");
         }

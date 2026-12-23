@@ -64,6 +64,20 @@ pub fn lookup(text: &str) -> Option<&'static CoinDef> {
     })
 }
 
+/// More Binance pairs. The "stronger than the middle coin" model learns from them too, for up to
+/// 7 days, because that tested better. Many of them later collapsed, were delisted or were
+/// replaced, which the 12 tested coins cannot show: they all survived.
+pub const EXTRA_PAIRS: [&str; 41] = [
+    // Collapsed, delisted or replaced by a new coin.
+    "LUNAUSDT", "FTTUSDT", "SRMUSDT", "WAVESUSDT", "OMGUSDT", "XMRUSDT", "MATICUSDT", "FTMUSDT",
+    "EOSUSDT", "ANCUSDT", "MITHUSDT", "BTTUSDT", "NPXSUSDT", "HNTUSDT", "BTCSTUSDT", "BZRXUSDT",
+    "KEEPUSDT", "NUUSDT", "TORNUSDT",
+    // Older coins that still trade.
+    "BCHUSDT", "XLMUSDT", "ATOMUSDT", "ETCUSDT", "ALGOUSDT", "VETUSDT", "ZECUSDT", "DASHUSDT",
+    "XTZUSDT", "NEOUSDT", "IOTAUSDT", "ONTUSDT", "ZILUSDT", "ICXUSDT", "QTUMUSDT", "BATUSDT",
+    "ZRXUSDT", "ENJUSDT", "THETAUSDT", "KAVAUSDT", "HBARUSDT", "CHZUSDT",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

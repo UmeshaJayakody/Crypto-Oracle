@@ -35,6 +35,43 @@ pub fn year_of(day: i64) -> i64 {
     civil(day).0
 }
 
+/// Day number of a calendar date: the reverse of `civil`.
+pub fn day_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let in_era = y - era * 400;
+    let in_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    era * 146_097 + in_era * 365 + in_era / 4 - in_era / 100 + in_year - 719_468
+}
+
+/// Reads "2026-12-15". None for anything that is not a real date.
+pub fn parse_day(text: &str) -> Option<i64> {
+    let mut parts = text.trim().splitn(3, '-').map(|p| p.parse::<i64>().ok());
+    let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
+    if !(1970..=2200).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let day = day_from_civil(y, m, d);
+    (civil(day) == (y, m, d)).then_some(day)
+}
+
+/// Monday of the week of `day`. 1970-01-01 was a Thursday.
+pub fn week_start(day: i64) -> i64 {
+    day - (day + 3).rem_euclid(7)
+}
+
+/// First day of the month of `day`.
+pub fn month_start(day: i64) -> i64 {
+    let (y, m, _) = civil(day);
+    day_from_civil(y, m, 1)
+}
+
+/// First day of the month after the month of `day`.
+pub fn next_month_start(day: i64) -> i64 {
+    let (y, m, _) = civil(day);
+    if m == 12 { day_from_civil(y + 1, 1, 1) } else { day_from_civil(y, m + 1, 1) }
+}
+
 /// "2026-12-15"
 pub fn day_label(day: i64) -> String {
     let (y, m, d) = civil(day);
@@ -65,6 +102,30 @@ mod tests {
         assert_eq!(day_of_ms(17_395 * DAY_MS - 1), 17_394);
         assert_eq!(iso_ms(0), "1970-01-01T00:00:00Z");
         assert_eq!(iso_ms(17_395 * DAY_MS + 3_723_000), "2017-08-17T01:02:03Z");
+    }
+
+    #[test]
+    fn dates_read_back_and_weeks_start_on_monday() {
+        assert_eq!(day_from_civil(1970, 1, 1), 0);
+        assert_eq!(day_from_civil(2020, 1, 1), 18_262);
+        assert_eq!(day_from_civil(2024, 1, 1), 19_723);
+        assert_eq!(day_from_civil(2020, 2, 29), 18_321);
+        for day in [0, 18_262, 18_321, 20_818, 20_819] {
+            let (y, m, d) = civil(day);
+            assert_eq!(day_from_civil(y, m, d), day);
+        }
+        assert_eq!(parse_day("2026-12-31"), Some(20_818));
+        assert_eq!(parse_day("2026-02-30"), None);
+        assert_eq!(parse_day("2026-13-01"), None);
+        assert_eq!(parse_day("yesterday"), None);
+        // 2026-12-21 is a Monday, 2026-12-27 a Sunday.
+        let monday = parse_day("2026-12-21").unwrap();
+        assert_eq!(week_start(monday), monday);
+        assert_eq!(week_start(monday + 6), monday);
+        assert_eq!(week_start(monday + 7), monday + 7);
+        assert_eq!(day_label(month_start(20_818)), "2026-12-01");
+        assert_eq!(day_label(next_month_start(20_818)), "2027-01-01");
+        assert_eq!(day_label(next_month_start(18_321)), "2020-03-01");
     }
 
     #[test]

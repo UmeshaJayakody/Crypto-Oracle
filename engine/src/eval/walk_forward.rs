@@ -91,6 +91,22 @@ pub fn outcomes(m: &Market, rows: &Rows, h: usize, target: Target) -> Vec<f64> {
         .collect()
 }
 
+/// Forecasts of a model that learned from more coins, kept for the tested coins only and scored
+/// against the same answers as the tested coins' own model: beating the middle tested coin.
+/// The tested coins must come first in `wide`, in the same order as in `m`.
+pub fn on_tested_coins(wide_preds: Vec<Pred>, m: &Market, rows: &Rows, h: usize) -> Vec<Pred> {
+    let out = outcomes(m, rows, h, Target::Beat);
+    let truth: std::collections::HashMap<(u16, u32), bool> = (0..rows.len())
+        .filter(|&i| !out[i].is_nan() && out[i] != 0.0)
+        .map(|i| ((rows.coin[i], rows.day[i]), out[i] > 0.0))
+        .collect();
+    wide_preds
+        .into_iter()
+        .filter(|q| (q.coin as usize) < m.coins.len())
+        .filter_map(|q| truth.get(&(q.coin, q.day)).map(|&y| Pred { y, ..q }))
+        .collect()
+}
+
 pub struct Setup {
     pub horizon: usize,
     pub target: Target,

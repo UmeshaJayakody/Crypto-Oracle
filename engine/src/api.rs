@@ -23,6 +23,8 @@ use crate::news::{self, NewsItem};
 use crate::problem::Problem;
 use crate::service::{App, History, SystemStatus};
 use crate::settings::{self, Settings};
+use crate::trades::{self, Period, SignalBoard, SignalReport};
+use crate::util::{last_closed_day, parse_day};
 
 type Shared = State<Arc<App>>;
 type Answer<T> = Result<Json<T>, Problem>;
@@ -345,6 +347,50 @@ async fn track_record(State(app): Shared) -> Answer<TrackRecord> {
     }))
 }
 
+// ---- signals and reports ---------------------------------------------------
+
+async fn signals(State(app): Shared, Query(q): Query<Money>) -> Answer<SignalBoard> {
+    let (currency, rate) = app.money(&q.vs_currency).await;
+    let set = app.forecasts();
+    Ok(Json(trades::board(&app.store, set.as_deref(), &currency, rate)?))
+}
+
+#[derive(Deserialize)]
+struct ReportQuery {
+    #[serde(default = "usd")]
+    vs_currency: String,
+    #[serde(default = "week_word")]
+    period: String,
+    /// Any day in the period; the default is the last closed day.
+    date: Option<String>,
+}
+
+fn week_word() -> String {
+    "week".into()
+}
+
+pub fn period_of(word: &str) -> Result<Period, Problem> {
+    match word {
+        "week" => Ok(Period::Week),
+        "month" => Ok(Period::Month),
+        _ => Err(Problem::new(400, "The period must be week or month.")),
+    }
+}
+
+pub fn day_of(date: Option<&str>) -> Result<i64, Problem> {
+    match date {
+        None => Ok(last_closed_day()),
+        Some(d) => parse_day(d).ok_or_else(|| Problem::new(400, "The date must look like 2026-12-21.")),
+    }
+}
+
+async fn signal_report(State(app): Shared, Query(q): Query<ReportQuery>) -> Answer<SignalReport> {
+    let period = period_of(&q.period)?;
+    let day = day_of(q.date.as_deref())?;
+    let (currency, rate) = app.money(&q.vs_currency).await;
+    Ok(Json(trades::report(&app.store, period, day, &currency, rate)?))
+}
+
 // ---- news and mood -------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -519,6 +565,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/forecast/{id}", get(forecast))
         .route("/api/forecast/{id}/past", get(past))
         .route("/api/track-record", get(track_record))
+        .route("/api/signals", get(signals))
+        .route("/api/signals/report", get(signal_report))
         .route("/api/news", get(all_news))
         .route("/api/news/{id}", get(coin_news))
         .route("/api/sentiment/fear-greed/current", get(fear_greed))

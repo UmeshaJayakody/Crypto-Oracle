@@ -20,6 +20,7 @@ use crate::news::{self, NewsCounts};
 use crate::problem::Problem;
 use crate::store::{Candle, Store};
 use crate::util::{DAY_MS, day_label, day_of_ms, iso_ms, last_closed_day, now_ms};
+use crate::trades::{self, TradeSignal};
 use crate::{ledger, settings};
 
 /// The accuracy test is repeated after this many days.
@@ -37,6 +38,9 @@ pub struct ForecastSet {
     pub made_at: String,
     pub model: String,
     pub coins: Vec<CoinForecast>,
+    /// Today's signals with their trade plans.
+    #[serde(default)]
+    pub signals: Vec<TradeSignal>,
 }
 
 #[derive(Clone, Debug, Serialize, TS)]
@@ -188,6 +192,10 @@ impl App {
         }
         self.say(Stage::Working, "Downloading prices");
         let sync = data::sync(&self.store, &self.http, &CORE).await?;
+        // The extra coins only help the strength model learn, so their problems are not shown.
+        if let Err(e) = data::sync_extra(&self.store, &self.http).await {
+            tracing::warn!("extra coins: {e:#}");
+        }
         for (name, part) in [
             ("Binance prices", "prices"),
             ("Binance funding rates", "funding"),
@@ -208,16 +216,22 @@ impl App {
         self.say(Stage::Working, "Training on the newest prices");
         let engine = Engine::train(&self.store, &report)?;
         let day = engine.as_of_day();
+        let coins = engine.all()?;
+        // Plans that ended free their coin for a new one.
+        trades::settle(&self.store, &engine.market)?;
+        let open = trades::open_plans(&self.store)?;
         let set = ForecastSet {
             as_of_day: day,
             as_of: day_label(day),
             made_at: iso_ms(now_ms()),
             model: MODEL.into(),
-            coins: engine.all()?,
+            signals: trades::today(&engine, &coins, &report, &open),
+            coins,
         };
         // A forecast counts for the track record only if its result is still unknown.
         if day == last_closed_day() {
             ledger::record(&self.store, day, &set.coins)?;
+            trades::record(&self.store, day, &set.signals)?;
         }
         ledger::settle(&self.store, &engine.market)?;
         self.store.save_document("forecasts", &serde_json::to_string(&set)?)?;
@@ -243,7 +257,8 @@ impl App {
         }
         self.say(Stage::Working, "Measuring the model on past data (about 2 minutes)");
         let market = Market::load(&self.store, &CORE)?;
-        let fresh = report::backtest(&market, &Rows::build(&market), MODEL);
+        let wide = Market::load_wide(&self.store)?;
+        let fresh = report::backtest(&market, &Rows::build(&market), &wide, &Rows::build(&wide), MODEL);
         self.store.save_document("backtest", &serde_json::to_string(&fresh)?)?;
         Ok(fresh)
     }

@@ -50,6 +50,10 @@ CREATE TABLE IF NOT EXISTS hourly_variance(
   symbol TEXT NOT NULL, day INTEGER NOT NULL, variance REAL NOT NULL,
   PRIMARY KEY(symbol, day)) WITHOUT ROWID;
 
+CREATE TABLE IF NOT EXISTS series(
+  name TEXT NOT NULL, day INTEGER NOT NULL, value REAL NOT NULL,
+  PRIMARY KEY(name, day)) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS positioning(
   symbol TEXT NOT NULL, day INTEGER NOT NULL,
   open_interest REAL, open_interest_usd REAL, long_short REAL,
@@ -80,6 +84,33 @@ CREATE TRIGGER IF NOT EXISTS forecasts_never_edited BEFORE UPDATE ON forecasts
   BEGIN SELECT RAISE(ABORT, 'saved forecasts cannot be edited'); END;
 CREATE TRIGGER IF NOT EXISTS forecasts_never_deleted BEFORE DELETE ON forecasts
   BEGIN SELECT RAISE(ABORT, 'saved forecasts cannot be deleted'); END;
+
+CREATE TABLE IF NOT EXISTS big_forecasts(
+  forecast_id INTEGER PRIMARY KEY REFERENCES forecasts(id),
+  threshold_pct REAL NOT NULL, chance REAL NOT NULL);
+CREATE TRIGGER IF NOT EXISTS big_forecasts_never_edited BEFORE UPDATE ON big_forecasts
+  BEGIN SELECT RAISE(ABORT, 'saved forecasts cannot be edited'); END;
+
+CREATE TABLE IF NOT EXISTS trade_signals(
+  id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, made_day INTEGER NOT NULL,
+  kind TEXT NOT NULL, horizon INTEGER NOT NULL, level TEXT NOT NULL, side TEXT NOT NULL,
+  model TEXT NOT NULL, rule TEXT NOT NULL, chance REAL NOT NULL, sigma REAL NOT NULL,
+  entry REAL NOT NULL, stop REAL NOT NULL, target REAL, plan INTEGER NOT NULL,
+  made_at INTEGER NOT NULL,
+  UNIQUE(symbol, made_day, kind, horizon));
+CREATE TRIGGER IF NOT EXISTS trade_signals_never_edited BEFORE UPDATE ON trade_signals
+  BEGIN SELECT RAISE(ABORT, 'saved signals cannot be edited'); END;
+CREATE TRIGGER IF NOT EXISTS trade_signals_never_deleted BEFORE DELETE ON trade_signals
+  BEGIN SELECT RAISE(ABORT, 'saved signals cannot be deleted'); END;
+
+CREATE TABLE IF NOT EXISTS trade_results(
+  signal_id INTEGER PRIMARY KEY REFERENCES trade_signals(id), exit_day INTEGER NOT NULL,
+  exit_price REAL NOT NULL, how TEXT NOT NULL, gross REAL NOT NULL, funding REAL NOT NULL,
+  net REAL NOT NULL, r REAL NOT NULL, settled_at INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS trade_results_never_edited BEFORE UPDATE ON trade_results
+  BEGIN SELECT RAISE(ABORT, 'saved results cannot be edited'); END;
+CREATE TRIGGER IF NOT EXISTS trade_results_never_deleted BEFORE DELETE ON trade_results
+  BEGIN SELECT RAISE(ABORT, 'saved results cannot be deleted'); END;
 
 CREATE TABLE IF NOT EXISTS outcomes(
   forecast_id INTEGER PRIMARY KEY REFERENCES forecasts(id), close REAL NOT NULL,
@@ -245,6 +276,31 @@ impl Store {
             [symbol],
             |r| r.get(0),
         )?)
+    }
+
+    /// One number per day from outside the exchanges, such as stablecoin supply or the S&P 500.
+    pub fn save_series(&self, name: &str, rows: &[(i64, f64)]) -> Result<usize> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        {
+            let mut q = tx.prepare_cached("INSERT OR REPLACE INTO series VALUES(?1,?2,?3)")?;
+            for (day, v) in rows {
+                q.execute(params![name, day, v])?;
+            }
+        }
+        tx.commit()?;
+        Ok(rows.len())
+    }
+
+    pub fn series(&self, name: &str) -> Result<Vec<(i64, f64)>> {
+        let conn = self.lock();
+        let mut q = conn.prepare_cached("SELECT day,value FROM series WHERE name=?1 ORDER BY day")?;
+        let rows = q.query_map([name], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn last_series_day(&self, name: &str) -> Result<Option<i64>> {
+        Ok(self.lock().query_row("SELECT MAX(day) FROM series WHERE name=?1", [name], |r| r.get(0))?)
     }
 
     /// Saves open interest and long/short ratios. A value missing from one reply keeps the

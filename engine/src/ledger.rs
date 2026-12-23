@@ -8,6 +8,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::eval::big_moves::{BIG_MOVES, is_big};
 use crate::eval::metrics::{Score, block_days, hit_rate};
 use crate::eval::report::HORIZONS;
 use crate::forecast::{CoinForecast, Confidence, MODEL};
@@ -21,6 +22,9 @@ pub fn record(store: &Store, as_of_day: i64, forecasts: &[CoinForecast]) -> Resu
     let tx = conn.transaction()?;
     let mut saved = 0;
     {
+        let mut big = tx.prepare_cached(
+            "INSERT INTO big_forecasts(forecast_id,threshold_pct,chance) VALUES(?1,?2,?3)",
+        )?;
         let mut q = tx.prepare_cached(
             "INSERT OR IGNORE INTO forecasts
              (symbol,as_of_day,horizon,made_at,model,price,p_up,p_beat,call,lo80,lo50,median,hi50,hi80)
@@ -38,7 +42,7 @@ pub fn record(store: &Store, as_of_day: i64, forecasts: &[CoinForecast]) -> Resu
                     (Confidence::Clear, true) => "up",
                     (Confidence::Clear, false) => "down",
                 });
-                saved += q.execute(params![
+                let added = q.execute(params![
                     f.pair,
                     as_of_day,
                     h as i64,
@@ -54,6 +58,14 @@ pub fn record(store: &Store, as_of_day: i64, forecasts: &[CoinForecast]) -> Resu
                     r.high50,
                     r.high80
                 ])?;
+                saved += added;
+                // Only a new forecast gets its big-move chance, never one saved earlier.
+                if added == 1 {
+                    let id = tx.last_insert_rowid();
+                    for b in f.big_moves.iter().filter(|b| b.horizon == h) {
+                        big.execute(params![id, b.threshold_pct, b.chance])?;
+                    }
+                }
             }
         }
     }
@@ -155,6 +167,65 @@ pub struct LiveRecord {
     pub strength: Vec<LiveLine>,
     /// How often the 80% range held.
     pub range: Vec<LiveLine>,
+    /// Big-move chances: what was said on average, and how often a big move came.
+    #[serde(default)]
+    pub big_moves: Vec<LiveBig>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+pub struct LiveBig {
+    #[ts(type = "number")]
+    pub horizon: usize,
+    pub threshold_pct: f64,
+    #[ts(type = "number")]
+    pub settled: usize,
+    /// Settled forecasts followed by a big move.
+    #[ts(type = "number")]
+    pub happened: usize,
+    /// Average chance the settled forecasts gave.
+    pub said: f64,
+    #[ts(type = "number")]
+    pub waiting: usize,
+}
+
+fn live_big(store: &Store) -> Result<Vec<LiveBig>> {
+    let conn = store.lock();
+    let mut q = conn.prepare_cached(
+        "SELECT f.horizon,b.threshold_pct,b.chance,f.price,o.close
+         FROM big_forecasts b JOIN forecasts f ON f.id=b.forecast_id
+         LEFT JOIN outcomes o ON o.forecast_id=f.id",
+    )?;
+    let rows = q.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)? as usize,
+            r.get::<_, f64>(1)?,
+            r.get::<_, f64>(2)?,
+            r.get::<_, f64>(3)?,
+            r.get::<_, Option<f64>>(4)?,
+        ))
+    })?;
+    let mut out: Vec<LiveBig> = BIG_MOVES
+        .iter()
+        .map(|&(horizon, threshold_pct)| LiveBig { horizon, threshold_pct, ..Default::default() })
+        .collect();
+    for row in rows {
+        let (h, pct, chance, price, close) = row?;
+        let Some(line) = out.iter_mut().find(|l| l.horizon == h && l.threshold_pct == pct) else {
+            continue;
+        };
+        match close {
+            Some(close) => {
+                line.settled += 1;
+                line.happened += is_big((close / price).ln(), pct) as usize;
+                line.said += chance;
+            }
+            None => line.waiting += 1,
+        }
+    }
+    for l in &mut out {
+        l.said /= l.settled.max(1) as f64;
+    }
+    Ok(out)
 }
 
 /// One saved forecast with its outcome, for the chart's "past forecasts" view.
@@ -270,13 +341,14 @@ pub fn live(store: &Store) -> Result<LiveRecord> {
             r.p_beat.map(|p| (r.day, r.beat.map(|won| won == (p > 0.5))))
         }),
         range: per_horizon(&|r| Some((r.day, r.in80))),
+        big_moves: live_big(store)?,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forecast::{Call, DayRange, Volatility};
+    use crate::forecast::{BigMove, Call, DayRange, Volatility};
     use crate::testing::random_market;
 
     fn forecast(pair: &str, price: f64, chance: f64) -> CoinForecast {
@@ -314,6 +386,10 @@ mod tests {
             drivers: vec![],
             strength_drivers: vec![],
             volatility: Volatility { next_day_pct: 1.0, usual_pct: 1.0, mood: "normal".into() },
+            big_moves: vec![
+                BigMove { horizon: 1, threshold_pct: 5.0, chance: 0.2, usual: 0.1 },
+                BigMove { horizon: 7, threshold_pct: 10.0, chance: 0.3, usual: 0.2 },
+            ],
         }
     }
 
@@ -344,6 +420,17 @@ mod tests {
         assert_eq!(live.strength[0].settled, 4);
         assert_eq!(live.strength[0].right, 2);
         assert_eq!((live.days_recorded, live.days_missed), (1, 0));
+        // Big moves: day 1 has settled, day 7 too; each coin had one of each.
+        let moved = |h: usize| {
+            m.coins.iter().filter(|c| is_big((c.close[at + h] / c.close[at]).ln(), [5.0, 10.0][(h == 7) as usize])).count()
+        };
+        assert_eq!(live.big_moves[0].settled, 5);
+        assert_eq!(live.big_moves[0].happened, moved(1));
+        assert!((live.big_moves[0].said - 0.2).abs() < 1e-12);
+        assert_eq!((live.big_moves[1].settled, live.big_moves[1].happened), (5, moved(7)));
+        // The second, ignored forecast added no chances.
+        let rows: i64 = store.lock().query_row("SELECT COUNT(*) FROM big_forecasts", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 10);
     }
 
     #[test]
